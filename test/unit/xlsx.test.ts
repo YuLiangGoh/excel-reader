@@ -54,7 +54,7 @@ describe('XlsxModel editing', () => {
     ]);
     let rows = m.getRows(0, 0, 14);
     expect(rows[1].cells[1]?.v).toBe('150');
-    expect(rows[1].cells[3]).toMatchObject({ pending: true, v: '=B2*C2*2' });
+    expect(rows[1].cells[3]).toMatchObject({ v: '$2,850.00', e: '=B2*C2*2' }); // no saved result: calculated here
     expect(rows[0].cells[0]).toMatchObject({ v: 'Area', s: { b: true, bg: '#4472C4' } });
     expect(rows[13].cells[0]).toMatchObject({ v: '2026-05-01', k: 'd' });
     expect(rows[13].cells[1]?.v).toBe('12.50%');
@@ -279,5 +279,26 @@ describe('theme colours, borders and pattern fills', () => {
     const weekend = timeline.find((c) => c?.s?.pat);
     expect(weekend?.s).toMatchObject({ pat: 'darkTrellis', pfg: '#000000', bg: '#FFFFFF' });
     expect(timeline.filter((c) => c?.s?.pat)).toHaveLength(4); // two weekends in 14 days
+  });
+});
+
+describe('formulas without a saved result', () => {
+  it('are calculated for display, including chains, and fall back to the formula text', async () => {
+    const m = await XlsxModel.load(fixture('styled.xlsx'), false);
+    m.setCells(2, [
+      { r: 0, c: 0, input: '2' },
+      { r: 1, c: 0, input: '3' },
+      { r: 2, c: 0, input: '=SUM(A1:A2)' },
+      { r: 3, c: 0, input: '=A3*10' },
+      { r: 4, c: 0, input: '=VLOOKUP(1,A1:A2,1)' },
+      { r: 5, c: 0, input: '=A6+1' },
+    ]);
+    const col = m.getRows(2, 0, 6).map((r) => r.cells[0]);
+    expect(col[2]).toMatchObject({ v: '5', n: 5, e: '=SUM(A1:A2)' });
+    expect(col[2]?.pending).toBeUndefined();
+    expect(col[3]).toMatchObject({ v: '50', n: 50 });
+    expect(col[4]).toMatchObject({ v: '=VLOOKUP(1,A1:A2,1)', pending: true }); // unsupported function
+    expect(col[5]).toMatchObject({ pending: true }); // circular
+    expect(m.getText(2, 2, 0)).toBe('5');
   });
 });

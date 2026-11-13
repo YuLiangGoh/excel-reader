@@ -1,5 +1,6 @@
 import type { EditRequest, ToHost, ToWebview } from '../src/shared/messages';
 import type { CellInput, CellRange, FileKind, SheetInfo, StylePatch, WholeLines } from '../src/shared/types';
+import { unpackRows } from '../src/shared/packRows';
 import { RowCache } from './cache';
 import { Grid, type SheetView } from './grid';
 import { address, colName, formatStat, parseAddress, parseTsv } from './util';
@@ -839,7 +840,7 @@ window.addEventListener('message', (event: MessageEvent<ToWebview>) => {
       break;
     }
     case 'rows':
-      cache.onRows(msg.sheet, msg.reqId, msg.rows);
+      cache.onRows(msg.sheet, msg.reqId, unpackRows(msg.rows));
       break;
     case 'settings':
       document.body.classList.toggle('no-gridlines', !msg.gridlines);

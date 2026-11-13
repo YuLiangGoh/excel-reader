@@ -7,6 +7,7 @@ import { CsvModel } from '../src/model/CsvModel';
 import { XlsxModel } from '../src/model/XlsxModel';
 import type { SheetModel, Undoable } from '../src/model/SheetModel';
 import type { ToHost, ToWebview } from '../src/shared/messages';
+import { packRows } from '../src/shared/packRows';
 
 const root = join(__dirname, '..', '..');
 const fixtures = join(root, 'test', 'fixtures');
@@ -31,7 +32,7 @@ async function handle(file: string, msg: ToHost | { type: 'undo' | 'redo' }): Pr
       case 'ready':
         return [{ type: 'init', fileName: file, kind: file.endsWith('.xlsm') ? 'xlsm' : /\.(csv|tsv)$/.test(file) ? 'csv' : 'xlsx', sheets: m.sheets(), readOnly: false, warnings: m.warnings, gridlines: true, paper: false, scale: Number(process.env.SCALE ?? 1) }];
       case 'getRows':
-        return [{ type: 'rows', sheet: msg.sheet, reqId: msg.reqId, rows: m.getRows(msg.sheet, msg.from, Math.min(msg.to, msg.from + 2000)) }];
+        return [{ type: 'rows', sheet: msg.sheet, reqId: msg.reqId, rows: packRows(m.getRows(msg.sheet, msg.from, Math.min(msg.to, msg.from + 2000))) }];
       case 'find': {
         const q = msg.query.toLowerCase();
         const matches: { r: number; c: number }[] = [];

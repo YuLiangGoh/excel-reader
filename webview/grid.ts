@@ -107,6 +107,8 @@ interface Pane {
 }
 
 const HEADER_H = 22;
+/** Rebuild a pane's layer once it has moved this far, keeping coordinates small. */
+const REBASE_PX = 1_000_000;
 const MAX_ROWS = 1_048_576;
 const MAX_COLS = 16_384;
 const EXTRA_ROWS = 100;
@@ -179,7 +181,7 @@ export class Grid {
     this.editor.spellcheck = false;
     this.editor.style.display = 'none';
 
-    this.scroller.addEventListener('scroll', () => this.schedule());
+    this.scroller.addEventListener('scroll', () => this.schedule(false));
     this.scroller.addEventListener(
       'wheel',
       (e) => {
@@ -189,7 +191,7 @@ export class Grid {
       },
       { passive: false },
     );
-    new ResizeObserver(() => this.schedule()).observe(this.scroller);
+    new ResizeObserver(() => this.schedule(false)).observe(this.scroller);
     this.scroller.addEventListener('keydown', (e) => this.onKey(e));
     this.viewport.addEventListener('mousedown', (e) => this.onMouseDown(e));
     this.viewport.addEventListener('contextmenu', (e) => e.preventDefault());
@@ -290,9 +292,30 @@ export class Grid {
     return `${s?.i ? 'italic ' : ''}${s?.b ? 'bold ' : ''}${px}px ${this.fontFamily}`;
   }
 
-  schedule() {
+  /**
+   * Redraws on the next frame. `contentChanged: false` is for scrolling, resizing
+   * the viewport and selection changes, which keep the drawn cells; anything else
+   * (data, sizes, styles) rebuilds them.
+   */
+  schedule(contentChanged = true) {
+    if (contentChanged) this.contentGen++;
     if (!this.frame) this.frame = requestAnimationFrame(() => this.render());
   }
+
+  /** Bumped whenever drawn cells must be rebuilt. */
+  private contentGen = 0;
+  private frameStamp = 0;
+  private readonly paneState = new WeakMap<
+    HTMLElement,
+    {
+      layer: HTMLElement;
+      overlay: HTMLElement;
+      items: Map<string, { els: HTMLElement[]; spillTo: number; stamp: number }>;
+      gen: number;
+      baseX: number;
+      baseY: number;
+    }
+  >();
 
   focus() {
     if (!this.editing) this.scroller.focus({ preventScroll: true });
@@ -422,70 +445,112 @@ export class Grid {
     box.replaceChildren(frag);
   }
 
+  /**
+   * Draws one pane of cells. Cell elements are kept between frames and placed in
+   * sheet coordinates on a layer that is moved with a transform, so scrolling only
+   * creates the cells that come into view and removes those that leave. Everything
+   * is rebuilt when the content changes (see `schedule`).
+   */
   private renderBody(box: HTMLElement, xp: Pane, yp: Pane) {
     place(box, xp.pos, yp.pos, xp.len, yp.len);
+    let st = this.paneState.get(box);
+    if (!st) {
+      st = { layer: el('div', 'layer'), overlay: el('div', 'overlay'), items: new Map(), gen: -1, baseX: 0, baseY: 0 };
+      box.replaceChildren(st.layer, st.overlay);
+      this.paneState.set(box, st);
+    }
     if (xp.len <= 0 || yp.len <= 0) {
-      box.replaceChildren();
+      st.overlay.replaceChildren();
       return;
     }
-    const frag = document.createDocumentFragment();
+    // Rebuild on content change, or rebase when far from the base so positions stay small.
+    if (st.gen !== this.contentGen || Math.abs(xp.origin - st.baseX) > REBASE_PX || Math.abs(yp.origin - st.baseY) > REBASE_PX) {
+      st.items.clear();
+      st.layer.replaceChildren();
+      st.gen = this.contentGen;
+      st.baseX = xp.origin;
+      st.baseY = yp.origin;
+    }
+    const { items, layer, baseX, baseY } = st;
+    layer.style.transform = `translate(${baseX - xp.origin}px, ${baseY - yp.origin}px)`;
+    const stamp = ++this.frameStamp;
+    const added = document.createDocumentFragment();
     const drawnMerges = new Set<Merge>();
-    const spills: HTMLElement[] = [];
-    const borders: HTMLElement[] = [];
 
     for (let r = yp.first; r <= yp.last; r++) {
       const h = this.rows.size(r);
       if (!h) continue;
-      const top = this.rows.offset(r) - yp.origin;
+      const top = this.rows.offset(r) - baseY;
       let skipUntil = -1;
       for (let c = xp.first; c <= xp.last; c++) {
         const w = this.cols.size(c);
         if (!w) continue;
         const m = this.mergeAt.get(key(r, c));
         if (m) {
-          if (!drawnMerges.has(m)) {
-            drawnMerges.add(m);
-            const left = this.cols.offset(m[1]) - xp.origin;
-            const t = this.rows.offset(m[0]) - yp.origin;
-            const mw = this.cols.offset(m[3] + 1) - this.cols.offset(m[1]);
-            const mh = this.rows.offset(m[2] + 1) - this.rows.offset(m[0]);
-            const md = this.host.cell(m[0], m[1]);
-            frag.append(this.cellEl(md, left, t, mw, mh, true));
-            // As in Excel: top/left edges from the top-left cell, right from the
-            // top-right cell, bottom from the bottom-left cell.
-            const bdAt = (rr: number, cc: number) => this.host.cell(rr, cc)?.s?.bd;
-            const tl = md?.s?.bd;
-            const bd: NonNullable<CellStyle['bd']> = [tl?.[0] ?? null, bdAt(m[0], m[3])?.[1] ?? null, bdAt(m[2], m[1])?.[2] ?? null, tl?.[3] ?? null];
-            if (bd.some(Boolean)) borders.push(borderEl(bd, left, t, mw, mh));
+          if (drawnMerges.has(m)) continue;
+          drawnMerges.add(m);
+          const mk = `m${m[0]},${m[1]}`;
+          const have = items.get(mk);
+          if (have) {
+            have.stamp = stamp;
+            continue;
           }
+          const left = this.cols.offset(m[1]) - baseX;
+          const t = this.rows.offset(m[0]) - baseY;
+          const mw = this.cols.offset(m[3] + 1) - this.cols.offset(m[1]);
+          const mh = this.rows.offset(m[2] + 1) - this.rows.offset(m[0]);
+          const md = this.host.cell(m[0], m[1]);
+          const els = [this.cellEl(md, left, t, mw, mh, true)];
+          // As in Excel: top/left edges from the top-left cell, right from the
+          // top-right cell, bottom from the bottom-left cell.
+          const bdAt = (rr: number, cc: number) => this.host.cell(rr, cc)?.s?.bd;
+          const tl = md?.s?.bd;
+          const bd: NonNullable<CellStyle['bd']> = [tl?.[0] ?? null, bdAt(m[0], m[3])?.[1] ?? null, bdAt(m[2], m[1])?.[2] ?? null, tl?.[3] ?? null];
+          if (bd.some(Boolean)) els.push(borderEl(bd, left, t, mw, mh));
+          items.set(mk, { els, spillTo: -1, stamp });
+          for (const e of els) added.append(e);
           continue;
         }
-        const left = this.cols.offset(c) - xp.origin;
+        const k = `${r},${c}`;
+        const have = items.get(k);
+        if (have) {
+          have.stamp = stamp;
+          if (have.spillTo > skipUntil) skipUntil = have.spillTo;
+          continue;
+        }
+        const left = this.cols.offset(c) - baseX;
         const raw = this.host.cell(r, c);
         const data = c <= skipUntil ? null : raw;
         const d = this.cellEl(data, left, top, w, h, false);
+        const els = [d];
         // Empty cell in a formatted row/column: show that fill and border.
         const style = raw?.s ?? (raw ? undefined : (this.info.rowStyles[r] ?? this.info.colStyles[c]));
-        if (!data && style && style !== raw?.s) paintFill(d, style);
-        else if (!data && raw?.s) paintFill(d, raw.s); // covered by spilled text
-        if (style?.bd) borders.push(borderEl(style.bd, left, top, w, h));
+        if (!data && style) paintFill(d, style);
+        if (style?.bd) els.push(borderEl(style.bd, left, top, w, h));
+        let spillTo = -1;
         if (data && c > skipUntil) {
-          const spillTo = this.spill(data, r, c, w, xp);
-          if (spillTo > c) {
-            d.style.width = `${this.cols.offset(spillTo + 1) - this.cols.offset(c)}px`;
+          const to = this.spill(data, r, c, w, xp);
+          if (to > c) {
+            d.style.width = `${this.cols.offset(to + 1) - this.cols.offset(c)}px`;
             d.classList.add('spill');
-            spills.push(d);
-            skipUntil = spillTo;
+            spillTo = skipUntil = to;
           }
         }
-        frag.append(d);
+        items.set(k, { els, spillTo, stamp });
+        for (const e of els) added.append(e);
       }
     }
-    // Spilled text sits above the empty cells it covers; borders above both.
-    for (const s of spills) frag.append(s);
-    for (const b of borders) frag.append(b);
+    // Drop what scrolled out of view.
+    for (const [k, it] of items) {
+      if (it.stamp !== stamp) {
+        for (const e of it.els) e.remove();
+        items.delete(k);
+      }
+    }
+    layer.append(added);
 
-    // Selection overlay.
+    // Selection overlay, redrawn every frame (two elements).
+    const ov = document.createDocumentFragment();
     const s = this.sel;
     const r1 = Math.max(s.r1, yp.from);
     const r2 = Math.min(s.r2, yp.to - 1);
@@ -501,7 +566,7 @@ export class Grid {
         this.rows.offset(r2 + 1) - this.rows.offset(r1),
       );
       if (s.r1 === s.r2 && s.c1 === s.c2) o.classList.add('single');
-      frag.append(o);
+      ov.append(o);
     }
     const a = this.activeRange();
     if (a.r1 >= yp.from && a.r1 < yp.to && a.c1 >= xp.from && a.c1 < xp.to) {
@@ -513,9 +578,9 @@ export class Grid {
         this.cols.offset(a.c2 + 1) - this.cols.offset(a.c1),
         this.rows.offset(a.r2 + 1) - this.rows.offset(a.r1),
       );
-      frag.append(o);
+      ov.append(o);
     }
-    box.replaceChildren(frag);
+    st.overlay.replaceChildren(ov);
   }
 
   private cellEl(data: CellData | null | undefined, left: number, top: number, w: number, h: number, merged: boolean) {
@@ -611,7 +676,7 @@ export class Grid {
     }
     this.sel = sel;
     this.host.onSelectionChange();
-    this.schedule();
+    this.schedule(false);
   }
 
   selectAll() {
@@ -684,7 +749,7 @@ export class Grid {
       if (x < this.scroller.scrollLeft) this.scroller.scrollLeft = x;
       else if (x + w > this.scroller.scrollLeft + bodyW) this.scroller.scrollLeft = Math.min(x, x + w - bodyW);
     }
-    this.schedule();
+    this.schedule(false);
   }
 
   private visibleRows(): number {

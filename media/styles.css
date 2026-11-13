@@ -141,7 +141,10 @@ body.paper { --cell-bg: #ffffff; --cell-fg: #000000; --cell-grid: #d4d4d4; }
 .c.merged:not(.filled) { background: var(--cell-bg); }
 .c.pending { font-style: italic; color: var(--muted); }
 .c.err { color: var(--err); }
-.bd { position: absolute; box-sizing: border-box; pointer-events: none; z-index: 1; }
+.bd { position: absolute; box-sizing: border-box; pointer-events: none; z-index: 2; }
+/* Cells live on a layer moved by transform while scrolling; selection sits above it. */
+.body > .layer, .body > .overlay { position: absolute; left: 0; top: 0; width: 0; height: 0; }
+.body > .layer { will-change: transform; }
 
 .freeze {
   position: absolute;

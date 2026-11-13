@@ -1,6 +1,7 @@
 import * as vscode from 'vscode';
 import { UserError } from '../model/SheetModel';
 import type { EditRequest, ToHost, ToWebview } from '../shared/messages';
+import { packRows } from '../shared/packRows';
 import { SpreadsheetDocument } from './SpreadsheetDocument';
 
 const MAX_ROWS_PER_REQUEST = 2000;
@@ -115,7 +116,7 @@ export class SpreadsheetEditorProvider implements vscode.CustomEditorProvider<Sp
           break;
         case 'getRows': {
           const to = Math.min(msg.to, msg.from + MAX_ROWS_PER_REQUEST);
-          post({ type: 'rows', sheet: msg.sheet, reqId: msg.reqId, rows: doc.model.getRows(msg.sheet, msg.from, to) });
+          post({ type: 'rows', sheet: msg.sheet, reqId: msg.reqId, rows: packRows(doc.model.getRows(msg.sheet, msg.from, to)) });
           break;
         }
         case 'copyRange': {

@@ -1,3 +1,4 @@
+import type { PackedRows } from './packRows';
 import type { CellInput, CellRange, FileKind, ResizeAxis, RowData, SheetInfo, StylePatch, WholeLines } from './types';
 
 export type EditRequest =
@@ -34,7 +35,7 @@ export type ToWebview =
       scale?: number;
     }
   | { type: 'settings'; gridlines: boolean; paper: boolean; scale?: number }
-  | { type: 'rows'; sheet: number; reqId: number; rows: RowData[] }
+  | { type: 'rows'; sheet: number; reqId: number; rows: PackedRows }
   /** Model changed (edit/undo/redo/revert): drop cached rows and refetch. */
   | { type: 'refresh'; sheets: SheetInfo[]; focus?: { sheet: number; r?: number; c?: number } }
   | { type: 'found'; reqId: number; match: { r: number; c: number } | null; total: number }

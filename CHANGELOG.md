@@ -1,5 +1,14 @@
 # Changelog
 
+## 0.2.3
+
+### Improved
+- **Smoother scrolling.** Cells are kept between frames on a layer that moves as you scroll, so each frame only draws the cells coming into view. On a large Gantt-style sheet, frames went from about 20 ms to the display's refresh rate.
+- Sheet data is sent from the extension about five times smaller (each style is sent once), so files open and refresh after edits faster.
+
+### Fixed
+- Formulas without a saved result (typed in the editor, or saved by a tool that doesn't calculate) now show their calculated value instead of the formula text, when they use supported functions.
+
 ## 0.2.2
 
 ### Added

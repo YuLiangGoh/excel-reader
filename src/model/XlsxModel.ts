@@ -16,7 +16,7 @@ import {
 } from './format';
 import { injectMacros, readMacroParts, type MacroParts } from './xlsmMacros';
 import { ConditionalFormats, type XCondFormat } from './conditional';
-import { FormulaError, type Scalar } from './formula';
+import { evaluate, FormulaError, FormulaUnsupported, type Node, nowSerial, parseFormula, type Scalar, todaySerial } from './formula';
 
 const DEFAULT_COL_PX = 64;
 const DEFAULT_ROW_PX = 20;
@@ -169,7 +169,7 @@ export class XlsxModel implements SheetModel {
       const rowCells = (row as unknown as { _cells?: (ExcelJS.Cell | undefined)[] } | undefined)?._cells ?? [];
       rowCells.forEach((cell, i) => {
         if (!cell || cell.type === ExcelJS.ValueType.Merge) return;
-        const d = cellData(cell, this.theme);
+        const d = cellData(cell, this.theme, (f) => this.calcFormula(ws, f));
         if (d) cells[i] = d;
       });
       this.applyConditional(ws, r, cells);
@@ -191,7 +191,7 @@ export class XlsxModel implements SheetModel {
   private applyConditional(ws: AnyWs, r: number, cells: (CellData | null)[]) {
     const cf = this.conditional(ws);
     if (!cf?.size) return;
-    const get = (rr: number, cc: number): Scalar => scalarOf(ws.findRow(rr + 1)?.findCell(cc + 1));
+    const get = (rr: number, cc: number): Scalar => this.valueAt(ws, rr, cc);
     for (const [c, st] of cf.rowStyles(r, 0, MAX_COLS - 1, get)) {
       const cell = cells[c] ?? { v: '', k: 's' as const };
       const merged = { ...cell.s, ...st };
@@ -206,10 +206,51 @@ export class XlsxModel implements SheetModel {
     }
   }
 
+  // -------------------------------------------------------------------------
+  // Formulas without a saved result (typed here, or saved by a tool that does not
+  // calculate) are worked out with the small evaluator, for display only. The file
+  // still asks Excel to recalculate everything when it is opened.
+
+  private readonly parsed = new Map<string, Node | null>();
+
+  /** A cell's value; formulas with no saved result are evaluated. */
+  private valueAt(ws: AnyWs, r: number, c: number, seen = new Set<string>(), strict = false): Scalar {
+    const cell = ws.findRow(r + 1)?.findCell(c + 1);
+    if (!cell) return null;
+    if (cell.type === ExcelJS.ValueType.Formula && (cell.value as ExcelJS.CellFormulaValue).result === undefined) {
+      const v = this.calcFormula(ws, cell.formula ?? '', seen);
+      // Inside a formula, an input we can't work out makes the whole result unknown.
+      if (v === undefined && strict) throw new FormulaUnsupported('depends on an uncalculated formula');
+      return v ?? null;
+    }
+    return scalarOf(cell);
+  }
+
+  /** Result of a formula (without "="), or undefined when it can't be evaluated here. */
+  private calcFormula(ws: AnyWs, formula: string, seen = new Set<string>()): Scalar | undefined {
+    if (seen.has(formula) || seen.size > 50) return undefined; // circular or too deep
+    let node = this.parsed.get(formula);
+    if (node === undefined) {
+      try {
+        node = parseFormula(formula);
+      } catch {
+        node = null;
+      }
+      this.parsed.set(formula, node);
+    }
+    if (!node) return undefined;
+    const next = new Set(seen).add(formula);
+    try {
+      return evaluate(node, { get: (r, c) => this.valueAt(ws, r, c, next, true), dr: 0, dc: 0, today: todaySerial(), now: nowSerial() });
+    } catch {
+      return undefined; // FormulaUnsupported (e.g. VLOOKUP, other sheets) or a bug: show the formula instead
+    }
+  }
+
   getText(sheet: number, r: number, c: number): string {
-    const row = this.ws(sheet).findRow(r + 1);
-    const cell = row?.findCell(c + 1);
-    return (cell && cellData(cell, this.theme)?.v) ?? '';
+    const ws = this.ws(sheet);
+    const cell = ws.findRow(r + 1)?.findCell(c + 1);
+    return (cell && cellData(cell, this.theme, (f) => this.calcFormula(ws, f))?.v) ?? '';
   }
 
   // -------------------------------------------------------------------------
@@ -566,7 +607,7 @@ function display(value: unknown, numFmt: string | undefined): Pick<CellData, 'v'
   return { v: String(value), k: 's' };
 }
 
-function cellData(cell: ExcelJS.Cell, theme: string[]): CellData | null {
+function cellData(cell: ExcelJS.Cell, theme: string[], calc?: (formula: string) => Scalar | undefined): CellData | null {
   const s = toCellStyle(cell.style as Parameters<typeof toCellStyle>[0], theme);
   const value = cell.value;
   if (value == null) return s ? { v: '', k: 's', s } : null;
@@ -575,8 +616,13 @@ function cellData(cell: ExcelJS.Cell, theme: string[]): CellData | null {
   if (cell.type === ExcelJS.ValueType.Formula) {
     const fv = value as ExcelJS.CellFormulaValue;
     const formula = '=' + (cell.formula ?? fv.formula);
-    if (fv.result === undefined) {
+    const computed = fv.result === undefined ? calc?.(cell.formula ?? fv.formula ?? '') : undefined;
+    if (fv.result === undefined && computed === undefined) {
       out = { v: formula, k: 's', f: true, pending: true };
+    } else if (fv.result === undefined) {
+      const d = computed instanceof FormulaError ? { v: computed.code, k: 'e' as const } : display(computed, cell.numFmt);
+      out = { v: d.v, k: d.k, f: true, e: formula };
+      if ('n' in d && d.n !== undefined) out.n = d.n;
     } else {
       const d = display(fv.result, cell.numFmt);
       out = { v: d.v, k: d.k, f: true, e: formula };
