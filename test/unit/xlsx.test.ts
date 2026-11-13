@@ -229,3 +229,35 @@ describe('xlsm macros', () => {
     expect(wb.getWorksheet('Renamed')!.getCell('B2').value).toBe(999);
   });
 });
+
+describe('formatting survives undo and repeated saves', () => {
+  const cellStyles = (m: XlsxModel) => m.getRows(0, 0, 6).map((r) => r.cells.slice(0, 4).map((c) => c?.s ?? null));
+
+  for (const [file, xlsm] of [['styled.xlsx', false], ['macros.xlsm', true]] as const) {
+    it(`fill → save → undo → save keeps cells plain (${file})`, async () => {
+      const m = await XlsxModel.load(fixture(file), xlsm);
+      const before = cellStyles(m);
+      const fill = m.setStyle(0, { r1: 1, c1: 0, r2: 1, c2: 0 }, { fill: 'FF0000' });
+      await m.serialize();
+      fill.undo();
+      const after = await XlsxModel.load(await m.serialize(), xlsm);
+      expect(cellStyles(after)).toEqual(before);
+    });
+  }
+
+  it('undoing edits made before a structural undo still restores the sheet', async () => {
+    const m = await XlsxModel.load(fixture('macros.xlsm'), true);
+    const before = cellStyles(m);
+    const valueBefore = m.getText(0, 2, 1);
+    const fill = m.setStyle(0, { r1: 0, c1: 0, r2: 0, c2: 0 }, { fill: 'FF0000' });
+    const edit = m.setCells(0, [{ r: 2, c: 1, input: '999' }]);
+    const del = m.deleteCols(0, 0, 1);
+    del.undo();
+    edit.undo();
+    fill.undo();
+    expect(m.getText(0, 2, 1)).toBe(valueBefore);
+    expect(cellStyles(m)).toEqual(before);
+    const saved = await XlsxModel.load(await m.serialize(), true);
+    expect(cellStyles(saved)).toEqual(before);
+  });
+});

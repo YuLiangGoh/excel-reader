@@ -1,5 +1,11 @@
 # Changelog
 
+## 0.2.1
+
+### Fixed
+- Saving could scramble cell formatting: a cell whose highlight or text colour was undone (or cleared) after an earlier save could come back bold, filled or in a different number format, because a style number from the previous save was reused.
+- Undoing a cell edit, highlight or row/column resize made before a row or column insert/delete (that was itself undone) no longer leaves the change in place or strips formatting from other cells.
+
 ## 0.2.0
 
 ### Added

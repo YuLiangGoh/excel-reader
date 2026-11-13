@@ -208,16 +208,19 @@ export class XlsxModel implements SheetModel {
 
   setCells(sheet: number, inputs: CellInput[]): Undoable {
     const ws = this.ws(sheet);
-    type Snap = { cell: ExcelJS.Cell; value: ExcelJS.CellValue; style: Partial<ExcelJS.Style> };
+    // Cells are looked up by address on undo/redo: a structural edit's undo
+    // replaces the sheet's Cell objects, so references taken now would go stale.
+    type Snap = { value: ExcelJS.CellValue; style: Partial<ExcelJS.Style> };
     const snap = (): Snap[] =>
       inputs.map(({ r, c }) => {
         const cell = ws.getCell(r + 1, c + 1);
-        return { cell, value: cell.value, style: cell.style };
+        return { value: cell.value, style: cell.style };
       });
     const restore = (s: Snap[]) => {
       for (let i = s.length - 1; i >= 0; i--) {
-        s[i].cell.value = s[i].value;
-        s[i].cell.style = s[i].style;
+        const cell = ws.getCell(inputs[i].r + 1, inputs[i].c + 1);
+        cell.value = s[i].value;
+        cell.style = s[i].style;
       }
     };
     return snapshotUndo(snap, restore, () => {
@@ -269,22 +272,26 @@ export class XlsxModel implements SheetModel {
     // Whole columns/rows carry their own style, so empty cells (and cells added
     // later) pick it up, exactly as in Excel. Assign new objects rather than using
     // ExcelJS' column.fill setters, which mutate style objects shared between cells.
+    // Targets are re-resolved on every undo/redo (see setCells).
     type Styled = { style: Partial<ExcelJS.Style> };
-    const targets: Styled[] = [];
-    if (whole?.cols) for (let c = whole.cols[0]; c <= whole.cols[1]; c++) targets.push(ws.getColumn(c + 1) as unknown as Styled);
-    if (whole?.rows) for (let r = whole.rows[0]; r <= whole.rows[1]; r++) targets.push(ws.getRow(r + 1) as unknown as Styled);
-    for (let r = r1; r <= r2; r++) for (let c = c1; c <= c2; c++) targets.push(ws.getCell(r + 1, c + 1));
+    const targets = (): Styled[] => {
+      const out: Styled[] = [];
+      if (whole?.cols) for (let c = whole.cols[0]; c <= whole.cols[1]; c++) out.push(ws.getColumn(c + 1) as unknown as Styled);
+      if (whole?.rows) for (let r = whole.rows[0]; r <= whole.rows[1]; r++) out.push(ws.getRow(r + 1) as unknown as Styled);
+      for (let r = r1; r <= r2; r++) for (let c = c1; c <= c2; c++) out.push(ws.getCell(r + 1, c + 1));
+      return out;
+    };
     type Snap = Partial<ExcelJS.Style>[];
-    const snap = (): Snap => targets.map((t) => t.style);
-    const restore = (s: Snap) => targets.forEach((t, i) => (t.style = s[i]));
+    const snap = (): Snap => targets().map((t) => t.style);
+    const restore = (s: Snap) => targets().forEach((t, i) => (t.style = s[i]));
     return snapshotUndo(snap, restore, () => {
-      for (const t of targets) t.style = applyPatch(t.style ?? {}, patch);
+      for (const t of targets()) t.style = applyPatch(t.style ?? {}, patch);
     });
   }
 
   resize(sheet: number, axis: ResizeAxis, indices: number[], px: number | null): Undoable {
     const ws = this.ws(sheet);
-    const items = indices.map((i) => (axis === 'col' ? ws.getColumn(i + 1) : ws.getRow(i + 1)));
+    const items = () => indices.map((i) => (axis === 'col' ? ws.getColumn(i + 1) : ws.getRow(i + 1)));
     const value = px === null ? undefined : axis === 'col' ? Math.max(0, (px - 5) / 7) : (px * 3) / 4;
     const get = (it: ExcelJS.Column | ExcelJS.Row) =>
       axis === 'col' ? (it as ExcelJS.Column).width : (it as ExcelJS.Row).height;
@@ -292,11 +299,11 @@ export class XlsxModel implements SheetModel {
       if (axis === 'col') (it as ExcelJS.Column).width = v as number;
       else (it as ExcelJS.Row).height = v as number;
     };
-    const before = items.map(get);
-    items.forEach((it) => set(it, value));
+    const before = items().map(get);
+    items().forEach((it) => set(it, value));
     return {
-      undo: () => items.forEach((it, k) => set(it, before[k])),
-      redo: () => items.forEach((it) => set(it, value)),
+      undo: () => items().forEach((it, k) => set(it, before[k])),
+      redo: () => items().forEach((it) => set(it, value)),
     };
   }
 
@@ -304,13 +311,14 @@ export class XlsxModel implements SheetModel {
   // Structural edits — undo via whole-sheet snapshots, which is simple and exact.
 
   private sheetSnapshot(ws: AnyWs) {
-    return () => ({ model: ws.model, merges: Object.values(ws._merges).map((m) => ({ ...m.model })) });
+    // Deep copy: ws.model shares live cell-model objects that later edits and saves mutate.
+    return () => ({ model: structuredClone(ws.model), merges: Object.values(ws._merges).map((m) => ({ ...m.model })) });
   }
 
   private sheetRestore(ws: AnyWs) {
     return (s: { model: AnyWs['model']; merges: Rect[] }) => {
       ws._merges = {};
-      ws.model = s.model;
+      ws.model = structuredClone(s.model);
       for (const m of s.merges) ws.mergeCellsWithoutStyle(rectToRange(m));
     };
   }
@@ -413,6 +421,7 @@ export class XlsxModel implements SheetModel {
   // -------------------------------------------------------------------------
 
   async serialize(): Promise<Uint8Array> {
+    this.clearStaleStyleIds();
     const buf = new Uint8Array(await this.wb.xlsx.writeBuffer());
     if (!this.macros) return buf;
     const names = new Map<string, string>();
@@ -421,6 +430,24 @@ export class XlsxModel implements SheetModel {
       if (code) names.set(ws.name, code);
     }
     return injectMacros(buf, this.macros, names);
+  }
+
+  /**
+   * ExcelJS caches each cell's style number (s="n") on the cell's model while
+   * saving, and only overwrites it when the new style is non-default. A cell
+   * whose style went back to default would keep its old number, which points at
+   * an unrelated style once the style table is rebuilt. Clear them so every save
+   * computes fresh numbers from cell.style.
+   */
+  private clearStaleStyleIds() {
+    for (const ws of this.wb.worksheets as AnyWs[]) {
+      for (const row of ws._rows) {
+        for (const cell of (row as unknown as { _cells?: unknown[] } | undefined)?._cells ?? []) {
+          const model = (cell as unknown as { _value?: { model?: { styleId?: number } } })?._value?.model;
+          if (model) delete model.styleId;
+        }
+      }
+    }
   }
 
   /** Exposed for tests. */
