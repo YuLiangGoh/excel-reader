@@ -1,7 +1,7 @@
 import ExcelJS from 'exceljs';
 import JSZip from 'jszip';
 import type { CellData, CellInput, CellRange, CellStyle, Merge, ResizeAxis, RowData, SheetInfo, StylePatch, WholeLines } from '../shared/types';
-import { colName, type SheetModel, snapshotUndo, type Undoable, UserError } from './SheetModel';
+import { colName, type CopiedCells, type PasteSource, type SheetModel, snapshotUndo, type Undoable, UserError } from './SheetModel';
 import {
   charWidthToPx,
   dateToSerial,
@@ -256,7 +256,33 @@ export class XlsxModel implements SheetModel {
   // -------------------------------------------------------------------------
   // Cell edits
 
-  setCells(sheet: number, inputs: CellInput[]): Undoable {
+  copyCells(sheet: number, r1: number, c1: number, r2: number, c2: number): CopiedCells | undefined {
+    if ((r2 - r1 + 1) * (c2 - c1 + 1) > MAX_STYLE_CELLS) return undefined;
+    const ws = this.ws(sheet);
+    const cells: CopiedCells['cells'] = [];
+    for (let r = r1; r <= r2; r++) {
+      const row: CopiedCells['cells'][number] = [];
+      for (let c = c1; c <= c2; c++) {
+        const cell = ws.findRow(r + 1)?.findCell(c + 1);
+        let value: unknown = cell?.value ?? null;
+        // Formulas paste as their result: references aren't shifted.
+        if (value && typeof value === 'object' && ('formula' in value || 'sharedFormula' in value)) {
+          value = (value as { result?: unknown }).result ?? null;
+          if (value === null) {
+            const v = this.calcFormula(ws, cell!.formula ?? '');
+            value = v instanceof FormulaError ? { error: v.code } : v ?? null;
+          }
+        }
+        if (cell?.type === ExcelJS.ValueType.Merge) value = null;
+        // Empty unformatted cells paste as plain, clearing the target's formatting (as in Excel).
+        row.push({ value: structuredClone(value), style: structuredClone(cell?.style ?? {}) });
+      }
+      cells.push(row);
+    }
+    return { rows: r2 - r1 + 1, cols: c2 - c1 + 1, cells };
+  }
+
+  setCells(sheet: number, inputs: CellInput[], paste?: PasteSource): Undoable {
     const ws = this.ws(sheet);
     // Cells are looked up by address on undo/redo: a structural edit's undo
     // replaces the sheet's Cell objects, so references taken now would go stale.
@@ -274,7 +300,18 @@ export class XlsxModel implements SheetModel {
       }
     };
     return snapshotUndo(snap, restore, () => {
-      for (const { r, c, input } of inputs) this.applyInput(ws.getCell(r + 1, c + 1), input);
+      for (const { r, c, input } of inputs) {
+        const cell = ws.getCell(r + 1, c + 1);
+        if (!paste) {
+          this.applyInput(cell, input);
+          continue;
+        }
+        const { copied, origin } = paste;
+        const mod = (n: number, m: number) => ((n % m) + m) % m;
+        const src = copied.cells[mod(r - origin.r, copied.rows)][mod(c - origin.c, copied.cols)];
+        cell.value = structuredClone(src.value) as ExcelJS.CellValue;
+        cell.style = structuredClone(src.style) as Partial<ExcelJS.Style>;
+      }
     });
   }
 

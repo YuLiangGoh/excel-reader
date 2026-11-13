@@ -1,6 +1,6 @@
 import * as vscode from 'vscode';
 import { CsvModel } from '../model/CsvModel';
-import type { SheetModel, Undoable } from '../model/SheetModel';
+import type { PasteSource, SheetModel, Undoable } from '../model/SheetModel';
 import { XlsxModel } from '../model/XlsxModel';
 import type { EditRequest } from '../shared/messages';
 import type { FileKind } from '../shared/types';
@@ -81,15 +81,15 @@ export class SpreadsheetDocument implements vscode.CustomDocument {
   }
 
   /** Applies an edit; throws UserError for invalid requests. */
-  applyEdit(edit: EditRequest): void {
+  applyEdit(edit: EditRequest, paste?: PasteSource): void {
     const m = this._model;
     let undoable: Undoable;
     let label: string;
     let focus: ModelChange['focus'];
     switch (edit.op) {
       case 'setCells':
-        undoable = m.setCells(edit.sheet, edit.cells);
-        label = edit.cells.length === 1 ? 'Edit cell' : `Edit ${edit.cells.length} cells`;
+        undoable = m.setCells(edit.sheet, edit.cells, paste);
+        label = paste ? 'Paste' : edit.cells.length === 1 ? 'Edit cell' : `Edit ${edit.cells.length} cells`;
         focus = { sheet: edit.sheet, r: edit.cells[0]?.r, c: edit.cells[0]?.c };
         break;
       case 'insertRows':

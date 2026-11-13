@@ -45,7 +45,7 @@ These change only what you see; the file is never modified.
 | Formula | Type `=SUM(B2:B5)`. Excel calculates it when the file is next opened there; until then the formula shows in italics |
 | Text that starts with `=` | Prefix it with `'` |
 | Clear | Delete or Backspace |
-| Copy / cut / paste | Ctrl/Cmd+C/X/V. Uses tab-separated text, so it works with Excel and Google Sheets |
+| Copy / cut / paste | Ctrl/Cmd+C/X/V. Pasting inside Excel Reader keeps the formatting (fill, font, borders, number format, alignment); formulas paste as their results. Pasting into Excel, Google Sheets or Word keeps colours and fonts too |
 | Insert or delete rows and columns | Right-click a cell or a row/column header |
 | Highlight (fill colour) | Toolbar paint-bucket button applies the last colour; ▾ opens the palette (also **No fill** and **More colours…**). Right-click → **Highlight** / **Clear Highlight** |
 | Text colour | Toolbar **A** button, same way |

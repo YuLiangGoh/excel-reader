@@ -302,3 +302,35 @@ describe('formulas without a saved result', () => {
     expect(m.getText(2, 2, 0)).toBe('5');
   });
 });
+
+describe('copy and paste with formatting', () => {
+  it('pastes values and full styles, tiled over a larger target, and undoes', async () => {
+    const m = await XlsxModel.load(fixture('styled.xlsx'), false);
+    const copied = m.copyCells(0, 0, 0, 1, 2)!; // A1:C2: blue header row + data row
+    expect(copied).toMatchObject({ rows: 2, cols: 3 });
+    const before = m.getRows(0, 13, 17).map((r) => r.cells.slice(0, 3));
+    const targets = [];
+    for (let r = 13; r <= 16; r++) for (let c = 0; c <= 2; c++) targets.push({ r, c, input: '' });
+    const u = m.setCells(0, targets, { copied, origin: { r: 13, c: 0 } });
+    const rows = m.getRows(0, 13, 17);
+    expect(rows[0].cells[0]).toMatchObject({ v: 'Region', s: { bg: '#4472C4', b: true, color: '#FFFFFF' } });
+    expect(rows[1].cells[2]).toMatchObject({ v: '$9.50', n: 9.5 }); // value and currency format
+    expect(rows[2].cells[1]).toMatchObject({ v: 'Units', s: { bg: '#4472C4' } }); // tiled
+    u.undo();
+    expect(before).toEqual([]); // rows didn't exist
+    const after = m.getRows(0, 13, 17).flatMap((r) => r.cells.slice(0, 3));
+    expect(after.every((c) => !c || (!c.v && !c.s))).toBe(true); // back to empty and unformatted
+    // Survives a save.
+    u.redo();
+    const saved = await XlsxModel.load(await m.serialize(), false);
+    expect(saved.getRows(0, 13, 14)[0].cells[0]).toMatchObject({ v: 'Region', s: { bg: '#4472C4' } });
+  });
+
+  it('pastes a formula as its result', async () => {
+    const m = await XlsxModel.load(fixture('styled.xlsx'), false);
+    const copied = m.copyCells(0, 1, 3, 1, 3)!; // D2 = B2*C2
+    m.setCells(0, [{ r: 20, c: 3, input: '' }], { copied, origin: { r: 20, c: 3 } });
+    expect(m.getRows(0, 20, 21)[0].cells[3]).toMatchObject({ v: '$1,140.00', n: 1140 });
+    expect(m.getRows(0, 20, 21)[0].cells[3]?.f).toBeUndefined();
+  });
+});

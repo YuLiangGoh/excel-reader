@@ -18,7 +18,13 @@ export interface SheetModel {
   getRows(sheet: number, from: number, to: number): RowData[];
   /** Plain-text value of a cell, for copy. */
   getText(sheet: number, r: number, c: number): string;
-  setCells(sheet: number, cells: CellInput[]): Undoable;
+  /**
+   * Sets cells from typed input. With `paste`, cells take the copied values and
+   * full formatting instead, tiled from `paste.origin` (formats that can carry it).
+   */
+  setCells(sheet: number, cells: CellInput[], paste?: PasteSource): Undoable;
+  /** Values and formatting of a range, for a later formatted paste. Undefined if unsupported. */
+  copyCells?(sheet: number, r1: number, c1: number, r2: number, c2: number): CopiedCells | undefined;
   insertRows(sheet: number, at: number, count: number): Undoable;
   deleteRows(sheet: number, at: number, count: number): Undoable;
   insertCols(sheet: number, at: number, count: number): Undoable;
@@ -30,6 +36,19 @@ export interface SheetModel {
   renameSheet(sheet: number, name: string): Undoable;
   deleteSheet(sheet: number): Undoable;
   serialize(): Promise<Uint8Array>;
+}
+
+/** A copied block: per cell, the raw value and full style (model-specific, opaque). */
+export interface CopiedCells {
+  rows: number;
+  cols: number;
+  cells: { value: unknown; style: unknown }[][];
+}
+
+export interface PasteSource {
+  copied: CopiedCells;
+  /** Target cell that receives the copied block's top-left. */
+  origin: { r: number; c: number };
 }
 
 /** Build an Undoable from before/after snapshots of some state. */

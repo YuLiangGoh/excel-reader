@@ -1,5 +1,13 @@
 # Changelog
 
+## 0.2.5
+
+### Added
+- **Copy and paste keep the formatting.** Pasting a range copied in Excel Reader, into any sheet or workbook, brings its fill, font, borders, number format and alignment, with exact values. A small block pasted over a larger selection repeats to fill it. Copies also carry a formatted version, so colours survive pasting into Excel, Google Sheets or Word. Formulas paste as their results.
+
+### Fixed
+- Column letters no longer vanish after Z when zoomed out. Narrow columns and short rows are labelled every few lines instead, like a chart axis.
+
 ## 0.2.4
 
 ### Improved

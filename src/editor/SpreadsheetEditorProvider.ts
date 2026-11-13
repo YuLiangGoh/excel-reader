@@ -1,5 +1,5 @@
 import * as vscode from 'vscode';
-import { UserError } from '../model/SheetModel';
+import { type CopiedCells, UserError } from '../model/SheetModel';
 import type { EditRequest, ToHost, ToWebview } from '../shared/messages';
 import { packRows } from '../shared/packRows';
 import { SpreadsheetDocument } from './SpreadsheetDocument';
@@ -32,6 +32,12 @@ export class SpreadsheetEditorProvider implements vscode.CustomEditorProvider<Sp
     vscode.CustomDocumentEditEvent<SpreadsheetDocument>
   >();
   readonly onDidChangeCustomDocument = this._onDidChangeCustomDocument.event;
+
+  /**
+   * The last range copied in any Excel Reader editor, with its values and
+   * formatting, so pasting it (into any workbook) brings the formatting along.
+   */
+  private clip: { id: number; text: string; copied: CopiedCells } | undefined;
 
   /** Warn once per session that structural edits don't rewrite formulas. */
   private warnedFormulaShift = false;
@@ -131,7 +137,10 @@ export class SpreadsheetEditorProvider implements vscode.CustomEditorProvider<Sp
             for (let c = c1; c <= c2; c++) cells.push(tsvField(doc.model.getText(sheet, r, c)));
             lines.push(cells.join('\t'));
           }
-          await vscode.env.clipboard.writeText(lines.join('\n'));
+          const text = lines.join('\n');
+          const copied = doc.model.copyCells?.(sheet, r1, c1, r2, c2);
+          this.clip = copied ? { id: msg.clipId, text, copied } : undefined;
+          if (msg.writeText) await vscode.env.clipboard.writeText(text);
           break;
         }
         case 'find': {
@@ -140,7 +149,7 @@ export class SpreadsheetEditorProvider implements vscode.CustomEditorProvider<Sp
           break;
         }
         case 'edit':
-          if (await this.confirmEdit(doc, msg.edit)) doc.applyEdit(msg.edit);
+          if (await this.confirmEdit(doc, msg.edit)) doc.applyEdit(msg.edit, this.pasteSource(msg.edit));
           else post({ type: 'refresh', sheets: doc.model.sheets() });
           break;
       }
@@ -151,6 +160,15 @@ export class SpreadsheetEditorProvider implements vscode.CustomEditorProvider<Sp
       // Resync the UI (e.g. undo an optimistic tab rename).
       post({ type: 'refresh', sheets: doc.model.sheets() });
     }
+  }
+
+  /** The copied formatting for a paste of Excel Reader's own copy, if it matches the clipboard. */
+  private pasteSource(edit: EditRequest) {
+    if (edit.op !== 'setCells' || !edit.paste || !this.clip) return undefined;
+    const norm = (t: string) => t.replace(/\r\n/g, '\n').replace(/\n$/, '');
+    const { clipId, text, origin } = edit.paste;
+    if (clipId !== this.clip.id && norm(text) !== norm(this.clip.text)) return undefined;
+    return { copied: this.clip.copied, origin };
   }
 
   private async confirmEdit(doc: SpreadsheetDocument, edit: EditRequest): Promise<boolean> {

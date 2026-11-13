@@ -423,14 +423,30 @@ export class Grid {
     place(box, p.pos, 0, p.len, HEADER_H);
     const frag = document.createDocumentFragment();
     if (p.len > 0) {
+      const fs = this.headerFontPx();
+      /** Right edge of the last label drawn, so overflowing labels never overlap. */
+      let lastRight = -Infinity;
       for (let c = p.first; c <= p.last; c++) {
         const w = this.cols.size(c);
         if (!w) continue;
         const d = el('div', 'hcell');
-        place(d, this.cols.offset(c) - p.origin, 0, w, HEADER_H);
+        const left = this.cols.offset(c) - p.origin;
+        place(d, left, 0, w, HEADER_H);
         const name = colName(c);
-        // Like Excel, leave the label out when the column is too narrow for it.
-        if (w >= name.length * this.headerFontPx() * 0.7 + 2) d.textContent = name;
+        const need = name.length * fs * 0.62 + 4;
+        if (need <= w) {
+          d.textContent = name;
+          lastRight = left + w;
+        } else {
+          // Too narrow: like a chart axis, label every few columns at a readable size,
+          // centred on its column and spilling over the unlabelled neighbours.
+          const l = left + w / 2 - need / 2;
+          if (l >= lastRight + 2) {
+            d.textContent = name;
+            d.classList.add('overflow');
+            lastRight = l + need;
+          }
+        }
         if (c >= this.sel.c1 && c <= this.sel.c2) d.classList.add('on');
         if (c > 0 && this.cols.size(c - 1) === 0) d.classList.add('after-hidden');
         frag.append(d);
@@ -442,13 +458,24 @@ export class Grid {
   private renderRowHead(box: HTMLElement, p: Pane) {
     place(box, 0, p.pos, this.headerW, p.len);
     const frag = document.createDocumentFragment();
+    let lastBottom = -Infinity;
     if (p.len > 0) {
       for (let r = p.first; r <= p.last; r++) {
         const h = this.rows.size(r);
         if (!h) continue;
         const d = el('div', 'hcell');
         place(d, 0, this.rows.offset(r) - p.origin, this.headerW, h);
-        if (h >= this.headerFontPx()) d.textContent = String(r + 1);
+        const top = this.rows.offset(r) - p.origin;
+        const need = this.headerFontPx() + 2;
+        if (h >= need - 2) {
+          d.textContent = String(r + 1);
+          lastBottom = top + h;
+        } else if (top + h / 2 - need / 2 >= lastBottom + 1) {
+          // Too short: label every few rows, centred and spilling over unlabelled neighbours.
+          d.textContent = String(r + 1);
+          d.classList.add('overflow');
+          lastBottom = top + h / 2 + need / 2;
+        }
         if (r >= this.sel.r1 && r <= this.sel.r2) d.classList.add('on');
         if (r > 0 && this.rows.size(r - 1) === 0) d.classList.add('after-hidden');
         frag.append(d);

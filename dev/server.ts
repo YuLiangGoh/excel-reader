@@ -5,7 +5,9 @@ import { readFileSync } from 'node:fs';
 import { join, extname } from 'node:path';
 import { CsvModel } from '../src/model/CsvModel';
 import { XlsxModel } from '../src/model/XlsxModel';
-import type { SheetModel, Undoable } from '../src/model/SheetModel';
+import type { CopiedCells, SheetModel, Undoable } from '../src/model/SheetModel';
+
+let clip: { id: number; copied: CopiedCells } | undefined;
 import type { ToHost, ToWebview } from '../src/shared/messages';
 import { packRows } from '../src/shared/packRows';
 
@@ -43,8 +45,11 @@ async function handle(file: string, msg: ToHost | { type: 'undo' | 'redo' }): Pr
         const match = !matches.length ? null : msg.backwards ? [...matches].reverse().find(before) ?? matches.at(-1)! : matches.find(after) ?? matches[0];
         return [{ type: 'found', reqId: msg.reqId, match, total: matches.length }];
       }
-      case 'copyRange':
+      case 'copyRange': {
+        const copied = m.copyCells?.(msg.sheet, msg.r1, msg.c1, msg.r2, msg.c2);
+        clip = copied ? { id: msg.clipId, copied } : undefined;
         return [];
+      }
       case 'setPaper':
         return [{ type: 'settings', gridlines: true, paper: msg.on }];
       case 'undo': { const u = d.undo.pop(); if (u) { u.undo(); d.redo.push(u); } return [refresh()]; }
@@ -54,7 +59,11 @@ async function handle(file: string, msg: ToHost | { type: 'undo' | 'redo' }): Pr
         let u: Undoable;
         let focus: { sheet: number } | undefined;
         switch (e.op) {
-          case 'setCells': u = m.setCells(e.sheet, e.cells); break;
+          case 'setCells': {
+            const paste = e.paste && clip && e.paste.clipId === clip.id ? { copied: clip.copied, origin: e.paste.origin } : undefined;
+            u = m.setCells(e.sheet, e.cells, paste);
+            break;
+          }
           case 'insertRows': u = m.insertRows(e.sheet, e.at, e.count); break;
           case 'deleteRows': u = m.deleteRows(e.sheet, e.at, e.count); break;
           case 'insertCols': u = m.insertCols(e.sheet, e.at, e.count); break;

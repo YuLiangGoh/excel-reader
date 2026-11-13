@@ -88,14 +88,14 @@ const grid = new Grid(gridHost, {
 });
 grid.keepEditingOnBlurTo = formulaBar;
 
-function commitCells(cells: CellInput[]) {
+function commitCells(cells: CellInput[], paste?: { clipId?: number; text: string; origin: { r: number; c: number } }) {
   if (readOnly || !cells.length) return;
   // Optimistic display until the host's refresh lands.
   for (const { r, c, input } of cells) {
     cache.put(r, c, input === '' ? null : { v: input, k: 's' });
   }
   grid.schedule();
-  edit({ op: 'setCells', sheet: current, cells });
+  edit({ op: 'setCells', sheet: current, cells, paste });
 }
 
 // ---------------------------------------------------------------------------
@@ -479,7 +479,7 @@ function showCellMenu(e: MouseEvent, area: 'cell' | 'row' | 'col') {
   const rowOps = area !== 'col' && !allRows;
   const colOps = area !== 'row' && !allCols;
   const items: MenuItem[] = [
-    { label: 'Copy', action: copySelection },
+    { label: 'Copy', action: copyFromMenu },
     { label: 'Clear Contents', action: () => grid.clearSelection(), disabled: ro },
     { label: 'Highlight', action: () => applyStyle({ fill: 'FFFF00' }), disabled: !canFormat() },
     { label: 'Clear Highlight', action: () => applyStyle({ fill: null }), disabled: !canFormat() },
@@ -692,24 +692,97 @@ function showSheetMenu(e: MouseEvent, tab: HTMLElement, i: number) {
 
 const gridFocused = () => gridHost.contains(document.activeElement) && !grid.isEditing;
 
-function copySelection() {
+/** Copy ids, so a paste can be matched to Excel Reader's own copy and bring its formatting. */
+let clipSeq = Date.now() % 1_000_000;
+/** Above this many cells, copy text only (built by the host). */
+const MAX_HTML_COPY_CELLS = 50_000;
+
+function copyBounds() {
   const info = sheets[current];
   const { r1, c1 } = grid.sel;
   const r2 = Math.min(grid.sel.r2, Math.max(r1, info.rowCount - 1));
   const c2 = Math.min(grid.sel.c2, Math.max(c1, info.colCount - 1));
-  post({ type: 'copyRange', sheet: current, r1, c1, r2, c2 });
+  return { r1, c1, r2, c2 };
+}
+
+/**
+ * Copies the selection. Inside a copy event it writes plain text plus an HTML
+ * table with colours and fonts (so Excel, Sheets and Docs keep the formatting);
+ * the host keeps the full formatting for pasting back into Excel Reader.
+ */
+function copySelection(e?: ClipboardEvent) {
+  const { r1, c1, r2, c2 } = copyBounds();
+  const clipId = ++clipSeq;
+  let written = false;
+  if (e?.clipboardData && (r2 - r1 + 1) * (c2 - c1 + 1) <= MAX_HTML_COPY_CELLS) {
+    const built = buildClipboard(r1, c1, r2, c2, clipId);
+    if (built) {
+      e.clipboardData.setData('text/plain', built.text);
+      e.clipboardData.setData('text/html', built.html);
+      written = true;
+    }
+  }
+  post({ type: 'copyRange', sheet: current, r1, c1, r2, c2, clipId, writeText: !written });
+}
+
+const escHtml = (s: string) => s.replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;').replace(/"/g, '&quot;');
+const tsvField = (s: string) => (/[\t\n\r"]/.test(s) ? `"${s.replace(/"/g, '""')}"` : s);
+
+/** Text and HTML for a range from loaded rows, or null if some rows aren't loaded yet. */
+function buildClipboard(r1: number, c1: number, r2: number, c2: number, clipId: number) {
+  for (let r = r1; r <= r2; r++) if (!cache.isLoaded(r)) return null;
+  const lines: string[] = [];
+  const rows: string[] = [];
+  for (let r = r1; r <= r2; r++) {
+    const texts: string[] = [];
+    const tds: string[] = [];
+    for (let c = c1; c <= c2; c++) {
+      const d = cache.cell(r, c);
+      const v = d?.v ?? '';
+      texts.push(tsvField(v));
+      const s = d?.s ?? sheets[current].rowStyles[r] ?? sheets[current].colStyles[c];
+      const css: string[] = [];
+      if (s?.bg) css.push(`background:${s.bg}`);
+      if (s?.color) css.push(`color:${s.color}`);
+      if (s?.b) css.push('font-weight:bold');
+      if (s?.i) css.push('font-style:italic');
+      if (s?.u || s?.st) css.push(`text-decoration:${[s.u && 'underline', s.st && 'line-through'].filter(Boolean).join(' ')}`);
+      if (s?.align) css.push(`text-align:${s.align}`);
+      if (s?.size) css.push(`font-size:${s.size}pt`);
+      const sides = ['top', 'right', 'bottom', 'left'];
+      s?.bd?.forEach((b, i) => b && css.push(`border-${sides[i]}:${b.replace(/var\(--cell-fg\)/, '#000000')}`));
+      tds.push(`<td${css.length ? ` style="${css.join(';')}"` : ''}>${escHtml(v)}</td>`);
+    }
+    lines.push(texts.join('\t'));
+    rows.push(`<tr>${tds.join('')}</tr>`);
+  }
+  const html = `<table data-excel-reader-clip="${clipId}" style="border-collapse:collapse">${rows.join('')}</table>`;
+  return { text: lines.join('\n'), html };
 }
 
 document.addEventListener('copy', (e) => {
-  if (!gridFocused()) return;
+  if (!gridFocused() && !menuCopy) return;
   e.preventDefault();
-  copySelection();
+  copySelection(e);
 });
+
+/** Set while the context menu's Copy runs execCommand('copy'), so the copy event is ours. */
+let menuCopy = false;
+function copyFromMenu() {
+  menuCopy = true;
+  try {
+    if (!document.execCommand('copy')) copySelection();
+  } catch {
+    copySelection();
+  } finally {
+    menuCopy = false;
+  }
+}
 
 document.addEventListener('cut', (e) => {
   if (!gridFocused()) return;
   e.preventDefault();
-  copySelection();
+  copySelection(e);
   grid.clearSelection();
 });
 
@@ -718,6 +791,8 @@ document.addEventListener('paste', (e) => {
   e.preventDefault();
   const text = e.clipboardData?.getData('text/plain') ?? '';
   if (!text) return;
+  // Our own copy carries an id in its HTML; the host then pastes the formatting too.
+  const clipId = Number(/data-excel-reader-clip="(\d+)"/.exec(e.clipboardData?.getData('text/html') ?? '')?.[1]) || undefined;
   const data = parseTsv(text.replace(/\r?\n$/, ''));
   const { r1, c1, r2, c2 } = grid.sel;
   const cells: CellInput[] = [];
@@ -730,7 +805,7 @@ document.addEventListener('paste', (e) => {
     const maxCols = Math.max(...data.map((r) => r.length));
     grid.select(r1, c1, r1 + data.length - 1, c1 + maxCols - 1);
   }
-  commitCells(cells);
+  commitCells(cells, { clipId, text, origin: { r: r1, c: c1 } });
 });
 
 // ---------------------------------------------------------------------------

@@ -2,7 +2,13 @@ import type { PackedRows } from './packRows';
 import type { CellInput, CellRange, FileKind, ResizeAxis, RowData, SheetInfo, StylePatch, WholeLines } from './types';
 
 export type EditRequest =
-  | { op: 'setCells'; sheet: number; cells: CellInput[] }
+  | {
+      op: 'setCells';
+      sheet: number;
+      cells: CellInput[];
+      /** A paste from Excel Reader's own copy: brings the copied formatting along. */
+      paste?: { clipId?: number; text: string; origin: { r: number; c: number } };
+    }
   | { op: 'insertRows'; sheet: number; at: number; count: number }
   | { op: 'deleteRows'; sheet: number; at: number; count: number }
   | { op: 'insertCols'; sheet: number; at: number; count: number }
@@ -17,7 +23,18 @@ export type ToHost =
   | { type: 'ready' }
   | { type: 'getRows'; sheet: number; from: number; to: number; reqId: number }
   | { type: 'edit'; edit: EditRequest }
-  | { type: 'copyRange'; sheet: number; r1: number; c1: number; r2: number; c2: number }
+  | {
+      type: 'copyRange';
+      sheet: number;
+      r1: number;
+      c1: number;
+      r2: number;
+      c2: number;
+      /** Id the webview put in the clipboard's HTML, to recognise the paste. */
+      clipId: number;
+      /** Also write the text to the clipboard (when the webview couldn't). */
+      writeText: boolean;
+    }
   | { type: 'setPaper'; on: boolean }
   | { type: 'find'; sheet: number; query: string; r: number; c: number; backwards: boolean; reqId: number };
 
