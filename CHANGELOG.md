@@ -1,5 +1,11 @@
 # Changelog
 
+## 0.2.4
+
+### Improved
+- **Smooth when zoomed out.** Fills, patterns, borders and gridlines are painted on a canvas, and only cells with text are page elements. A large Gantt sheet at 25% zoom went from 30–70 ms per frame (with stalls of 300 ms) to the display's refresh rate.
+- Column letters and row numbers are left out when a column or row is too small to show them, as in Excel.
+
 ## 0.2.3
 
 ### Improved

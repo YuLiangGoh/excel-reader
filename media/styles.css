@@ -117,14 +117,11 @@ body.paper { --cell-bg: #ffffff; --cell-fg: #000000; --cell-grid: #d4d4d4; }
   position: absolute;
   display: flex; align-items: flex-end;
   padding: 0 calc(4px * var(--z, 1)) calc(2px * var(--z, 1));
-  border-right: 1px solid var(--cell-grid);
-  border-bottom: 1px solid var(--cell-grid);
   white-space: pre;
   overflow: hidden;
   font-size: calc(13px * var(--z, 1));
   line-height: 1.25;
 }
-.no-gridlines .c, .no-grid .c { border-color: transparent; }
 .c > span { overflow: hidden; text-overflow: clip; max-width: 100%; }
 .c.a-left { justify-content: flex-start; }
 .c.a-center { justify-content: center; text-align: center; }
@@ -135,14 +132,12 @@ body.paper { --cell-bg: #ffffff; --cell-fg: #000000; --cell-grid: #d4d4d4; }
 .c.wrap { white-space: pre-wrap; word-break: break-word; }
 .c.wrap > span { overflow: hidden; }
 .c.spill { z-index: 1; overflow: visible; }
-.c.spill:not(.filled) { background: var(--cell-bg); }
 .c.spill > span { max-width: none; }
 .c.merged { z-index: 1; }
-.c.merged:not(.filled) { background: var(--cell-bg); }
 .c.pending { font-style: italic; color: var(--muted); }
 .c.err { color: var(--err); }
-.bd { position: absolute; box-sizing: border-box; pointer-events: none; z-index: 2; }
-/* Cells live on a layer moved by transform while scrolling; selection sits above it. */
+/* Fills/borders are painted on a canvas; text lives on a layer moved by transform while scrolling; selection sits above. */
+.body > .paint { position: absolute; left: 0; top: 0; }
 .body > .layer, .body > .overlay { position: absolute; left: 0; top: 0; width: 0; height: 0; }
 .body > .layer { will-change: transform; }
 

@@ -638,6 +638,7 @@ function setPaper(on: boolean) {
   document.body.classList.toggle('paper', on);
   paperBtn.classList.toggle('pressed', on);
   paperBtn.title = on ? 'Paper mode on: sheet shown on white like Excel (click to follow the theme)' : 'Paper mode: show the sheet on white like Excel';
+  grid.schedule(); // colours are painted on a canvas
 }
 
 function updateViewButtons() {
@@ -846,6 +847,7 @@ window.addEventListener('message', (event: MessageEvent<ToWebview>) => {
       document.body.classList.toggle('no-gridlines', !msg.gridlines);
       setPaper(msg.paper);
       grid.setScale(msg.scale ?? 1);
+      grid.schedule();
       break;
     case 'refresh': {
       const prevName = sheets[current]?.name;

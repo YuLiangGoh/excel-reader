@@ -192,6 +192,10 @@ export class Grid {
       { passive: false },
     );
     new ResizeObserver(() => this.schedule(false)).observe(this.scroller);
+    // Canvas colours come from CSS variables: repaint when VS Code changes theme.
+    const repaint = new MutationObserver(() => this.schedule());
+    repaint.observe(document.documentElement, { attributes: true, attributeFilter: ['style', 'class'] });
+    repaint.observe(document.body, { attributes: true, attributeFilter: ['class'] });
     this.scroller.addEventListener('keydown', (e) => this.onKey(e));
     this.viewport.addEventListener('mousedown', (e) => this.onMouseDown(e));
     this.viewport.addEventListener('contextmenu', (e) => e.preventDefault());
@@ -285,6 +289,11 @@ export class Grid {
     this.headerW = Math.max(40, String(rowCount).length * 8 + 16);
   }
 
+  /** Header label size: matches the CSS clamp(8px, 11px × zoom, 11px). */
+  private headerFontPx() {
+    return Math.min(11, Math.max(8, 11 * this.z));
+  }
+
   /** CSS font for measuring a cell's text at the current zoom. */
   private fontFor(d: CellData | null | undefined): string {
     const s = d?.s;
@@ -308,9 +317,10 @@ export class Grid {
   private readonly paneState = new WeakMap<
     HTMLElement,
     {
+      canvas: HTMLCanvasElement;
       layer: HTMLElement;
       overlay: HTMLElement;
-      items: Map<string, { els: HTMLElement[]; spillTo: number; stamp: number }>;
+      items: Map<string, { el: HTMLElement; spillTo: number; stamp: number }>;
       gen: number;
       baseX: number;
       baseY: number;
@@ -418,7 +428,9 @@ export class Grid {
         if (!w) continue;
         const d = el('div', 'hcell');
         place(d, this.cols.offset(c) - p.origin, 0, w, HEADER_H);
-        d.textContent = colName(c);
+        const name = colName(c);
+        // Like Excel, leave the label out when the column is too narrow for it.
+        if (w >= name.length * this.headerFontPx() * 0.7 + 2) d.textContent = name;
         if (c >= this.sel.c1 && c <= this.sel.c2) d.classList.add('on');
         if (c > 0 && this.cols.size(c - 1) === 0) d.classList.add('after-hidden');
         frag.append(d);
@@ -436,7 +448,7 @@ export class Grid {
         if (!h) continue;
         const d = el('div', 'hcell');
         place(d, 0, this.rows.offset(r) - p.origin, this.headerW, h);
-        d.textContent = String(r + 1);
+        if (h >= this.headerFontPx()) d.textContent = String(r + 1);
         if (r >= this.sel.r1 && r <= this.sel.r2) d.classList.add('on');
         if (r > 0 && this.rows.size(r - 1) === 0) d.classList.add('after-hidden');
         frag.append(d);
@@ -446,17 +458,19 @@ export class Grid {
   }
 
   /**
-   * Draws one pane of cells. Cell elements are kept between frames and placed in
-   * sheet coordinates on a layer that is moved with a transform, so scrolling only
-   * creates the cells that come into view and removes those that leave. Everything
-   * is rebuilt when the content changes (see `schedule`).
+   * Draws one pane of cells. Fills, patterns, borders and gridlines are painted
+   * on a canvas each frame. Only cells with text get DOM elements; those are kept
+   * between frames in sheet coordinates on a layer moved with a transform, so
+   * scrolling only creates the text that comes into view. Everything is rebuilt
+   * when the content changes (see `schedule`).
    */
   private renderBody(box: HTMLElement, xp: Pane, yp: Pane) {
     place(box, xp.pos, yp.pos, xp.len, yp.len);
     let st = this.paneState.get(box);
     if (!st) {
-      st = { layer: el('div', 'layer'), overlay: el('div', 'overlay'), items: new Map(), gen: -1, baseX: 0, baseY: 0 };
-      box.replaceChildren(st.layer, st.overlay);
+      const canvas = el('canvas', 'paint') as HTMLCanvasElement;
+      st = { canvas, layer: el('div', 'layer'), overlay: el('div', 'overlay'), items: new Map(), gen: -1, baseX: 0, baseY: 0 };
+      box.replaceChildren(canvas, st.layer, st.overlay);
       this.paneState.set(box, st);
     }
     if (xp.len <= 0 || yp.len <= 0) {
@@ -476,6 +490,8 @@ export class Grid {
     const stamp = ++this.frameStamp;
     const added = document.createDocumentFragment();
     const drawnMerges = new Set<Merge>();
+    /** Spilled text spans [r, c1, c2], so the canvas can drop the gridlines under them. */
+    const spans: [number, number, number][] = [];
 
     for (let r = yp.first; r <= yp.last; r++) {
       const h = this.rows.size(r);
@@ -495,59 +511,52 @@ export class Grid {
             have.stamp = stamp;
             continue;
           }
+          const md = this.host.cell(m[0], m[1]);
+          if (!md?.v) continue;
           const left = this.cols.offset(m[1]) - baseX;
           const t = this.rows.offset(m[0]) - baseY;
           const mw = this.cols.offset(m[3] + 1) - this.cols.offset(m[1]);
           const mh = this.rows.offset(m[2] + 1) - this.rows.offset(m[0]);
-          const md = this.host.cell(m[0], m[1]);
-          const els = [this.cellEl(md, left, t, mw, mh, true)];
-          // As in Excel: top/left edges from the top-left cell, right from the
-          // top-right cell, bottom from the bottom-left cell.
-          const bdAt = (rr: number, cc: number) => this.host.cell(rr, cc)?.s?.bd;
-          const tl = md?.s?.bd;
-          const bd: NonNullable<CellStyle['bd']> = [tl?.[0] ?? null, bdAt(m[0], m[3])?.[1] ?? null, bdAt(m[2], m[1])?.[2] ?? null, tl?.[3] ?? null];
-          if (bd.some(Boolean)) els.push(borderEl(bd, left, t, mw, mh));
-          items.set(mk, { els, spillTo: -1, stamp });
-          for (const e of els) added.append(e);
+          const d = this.cellEl(md, left, t, mw, mh, true);
+          items.set(mk, { el: d, spillTo: -1, stamp });
+          added.append(d);
           continue;
         }
+        if (c <= skipUntil) continue; // under spilled text
         const k = `${r},${c}`;
         const have = items.get(k);
         if (have) {
           have.stamp = stamp;
-          if (have.spillTo > skipUntil) skipUntil = have.spillTo;
+          if (have.spillTo > c) {
+            skipUntil = have.spillTo;
+            spans.push([r, c, have.spillTo]);
+          }
           continue;
         }
-        const left = this.cols.offset(c) - baseX;
-        const raw = this.host.cell(r, c);
-        const data = c <= skipUntil ? null : raw;
-        const d = this.cellEl(data, left, top, w, h, false);
-        const els = [d];
-        // Empty cell in a formatted row/column: show that fill and border.
-        const style = raw?.s ?? (raw ? undefined : (this.info.rowStyles[r] ?? this.info.colStyles[c]));
-        if (!data && style) paintFill(d, style);
-        if (style?.bd) els.push(borderEl(style.bd, left, top, w, h));
+        const data = this.host.cell(r, c);
+        if (!data?.v) continue;
+        const d = this.cellEl(data, this.cols.offset(c) - baseX, top, w, h, false);
         let spillTo = -1;
-        if (data && c > skipUntil) {
-          const to = this.spill(data, r, c, w, xp);
-          if (to > c) {
-            d.style.width = `${this.cols.offset(to + 1) - this.cols.offset(c)}px`;
-            d.classList.add('spill');
-            spillTo = skipUntil = to;
-          }
+        const to = this.spill(data, r, c, w, xp);
+        if (to > c) {
+          d.style.width = `${this.cols.offset(to + 1) - this.cols.offset(c)}px`;
+          d.classList.add('spill');
+          spillTo = skipUntil = to;
+          spans.push([r, c, to]);
         }
-        items.set(k, { els, spillTo, stamp });
-        for (const e of els) added.append(e);
+        items.set(k, { el: d, spillTo, stamp });
+        added.append(d);
       }
     }
     // Drop what scrolled out of view.
     for (const [k, it] of items) {
       if (it.stamp !== stamp) {
-        for (const e of it.els) e.remove();
+        it.el.remove();
         items.delete(k);
       }
     }
     layer.append(added);
+    this.paint(st.canvas, xp, yp, spans);
 
     // Selection overlay, redrawn every frame (two elements).
     const ov = document.createDocumentFragment();
@@ -583,6 +592,105 @@ export class Grid {
     st.overlay.replaceChildren(ov);
   }
 
+  /**
+   * Paints a pane's backgrounds: gridlines, fills and patterns, then borders.
+   * Shapes are batched by colour so even a zoomed-out sheet is a handful of draws.
+   */
+  private paint(canvas: HTMLCanvasElement, xp: Pane, yp: Pane, spans: [number, number, number][]) {
+    const dpr = window.devicePixelRatio || 1;
+    const W = Math.ceil(xp.len * dpr);
+    const H = Math.ceil(yp.len * dpr);
+    if (canvas.width !== W || canvas.height !== H) {
+      canvas.width = W;
+      canvas.height = H;
+      canvas.style.width = `${xp.len}px`;
+      canvas.style.height = `${yp.len}px`;
+    }
+    const ctx = canvas.getContext('2d')!;
+    ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
+    const css = getComputedStyle(this.scroller);
+    const cellBg = css.getPropertyValue('--cell-bg').trim() || '#fff';
+    const cellFg = css.getPropertyValue('--cell-fg').trim() || '#000';
+    ctx.fillStyle = cellBg;
+    ctx.fillRect(0, 0, xp.len, yp.len);
+
+    const X = (c: number) => this.cols.offset(c) - xp.origin;
+    const Y = (r: number) => this.rows.offset(r) - yp.origin;
+    const right = X(xp.last + 1);
+    const bottom = Y(yp.last + 1);
+
+    // Gridlines, inside each cell's right/bottom edge (covered by fills, as in Excel).
+    if (this.info.gridlines && !document.body.classList.contains('no-gridlines')) {
+      ctx.fillStyle = css.getPropertyValue('--cell-grid').trim() || '#ddd';
+      ctx.beginPath();
+      for (let c = xp.first; c <= xp.last; c++) if (this.cols.size(c)) ctx.rect(X(c + 1) - 1, 0, 1, bottom);
+      for (let r = yp.first; r <= yp.last; r++) if (this.rows.size(r)) ctx.rect(0, Y(r + 1) - 1, right, 1);
+      ctx.fill();
+    }
+
+    const fills = new Map<string, number[]>(); // colour or pattern key → x,y,w,h…
+    const add = (k: string, x: number, y: number, w: number, h: number) => {
+      let a = fills.get(k);
+      if (!a) fills.set(k, (a = []));
+      a.push(x, y, w, h);
+    };
+    const borders: [NonNullable<CellStyle['bd']>, number, number, number, number][] = [];
+    const drawnMerges = new Set<Merge>();
+    const styleAt = (r: number, c: number) => {
+      const raw = this.host.cell(r, c);
+      return raw ? raw.s : (this.info.rowStyles[r] ?? this.info.colStyles[c]);
+    };
+    for (let r = yp.first; r <= yp.last; r++) {
+      const h = this.rows.size(r);
+      if (!h) continue;
+      const y = Y(r);
+      for (let c = xp.first; c <= xp.last; c++) {
+        const w = this.cols.size(c);
+        if (!w) continue;
+        const m = this.mergeAt.get(key(r, c));
+        if (m) {
+          if (drawnMerges.has(m)) continue;
+          drawnMerges.add(m);
+          const mx = X(m[1]);
+          const my = Y(m[0]);
+          const mw = this.cols.offset(m[3] + 1) - this.cols.offset(m[1]);
+          const mh = this.rows.offset(m[2] + 1) - this.rows.offset(m[0]);
+          const s = styleAt(m[0], m[1]);
+          // A merge hides the gridlines inside it.
+          add(s?.bg ? fillKey(s) : cellBg, mx, my, mw - 1, mh - 1);
+          if (s?.bg) add(fillKey(s), mx + mw - 1, my, 1, mh), add(fillKey(s), mx, my + mh - 1, mw - 1, 1);
+          // As in Excel: top/left edges from the top-left cell, right from the
+          // top-right cell, bottom from the bottom-left cell.
+          const tl = s?.bd;
+          const bd: NonNullable<CellStyle['bd']> = [tl?.[0] ?? null, styleAt(m[0], m[3])?.bd?.[1] ?? null, styleAt(m[2], m[1])?.bd?.[2] ?? null, tl?.[3] ?? null];
+          if (bd.some(Boolean)) borders.push([bd, mx, my, mw, mh]);
+          continue;
+        }
+        const s = styleAt(r, c);
+        if (!s) continue;
+        const x = X(c);
+        if (s.bg) add(fillKey(s), x, y, w, h);
+        if (s.bd) borders.push([s.bd, x, y, w, h]);
+      }
+    }
+    // Spilled text runs over the gridlines between the cells it covers.
+    for (const [r, c1, c2] of spans) {
+      const y = Y(r);
+      const h = this.rows.size(r);
+      for (let c = c1; c < c2; c++) {
+        if (styleAt(r, c)?.bg || styleAt(r, c + 1)?.bg) continue;
+        add(cellBg, X(c + 1) - 1, y, 1, h - 1);
+      }
+    }
+    for (const [k, rects] of fills) {
+      ctx.fillStyle = fillStyleFor(ctx, k);
+      ctx.beginPath();
+      for (let i = 0; i < rects.length; i += 4) ctx.rect(rects[i], rects[i + 1], rects[i + 2], rects[i + 3]);
+      ctx.fill();
+    }
+    if (borders.length) paintBorders(ctx, borders, cellFg);
+  }
+
   private cellEl(data: CellData | null | undefined, left: number, top: number, w: number, h: number, merged: boolean) {
     const d = el('div', 'c');
     place(d, left, top, w, h);
@@ -607,7 +715,6 @@ export class Grid {
       if (s.i) st.fontStyle = 'italic';
       if (s.u || s.st) st.textDecoration = [s.u && 'underline', s.st && 'line-through'].filter(Boolean).join(' ');
       if (s.color) st.color = s.color;
-      paintFill(d, s);
       if (s.size) st.fontSize = `${Math.round(((s.size * 4) / 3) * this.z)}px`;
     }
     if (data.k === 'e') d.classList.add('err');
@@ -1142,64 +1249,126 @@ function key(r: number, c: number) {
   return r * 20_000 + c;
 }
 
-/** Solid or patterned cell fill. */
-function paintFill(d: HTMLElement, s: CellStyle) {
-  if (!s.bg) return;
-  d.style.backgroundColor = s.bg;
-  d.classList.add('filled');
-  if (s.pat && s.pfg) {
-    const p = patternCss(s.pat, s.pfg, s.bg);
-    d.style.backgroundImage = p.image;
-    if (p.size) d.style.backgroundSize = p.size;
-  }
+/** Batch key for a cell's fill: its colour, or pattern|fg|bg. */
+function fillKey(s: CellStyle): string {
+  return s.pat && s.pfg ? `${s.pat}|${s.pfg}|${s.bg}` : s.bg!;
 }
 
-/** Approximates Excel's 8×8 fill patterns with CSS gradients. */
-function patternCss(pat: string, fg: string, bg: string): { image: string; size?: string } {
-  const mix = (pct: number) => `color-mix(in srgb, ${fg} ${pct}%, ${bg})`;
-  const checker = (a: string, b: string) => ({ image: `repeating-conic-gradient(${a} 0 25%, ${b} 0 50%)`, size: '2px 2px' });
-  const lines = (angle: number, on: number, period: number) => ({
-    image: `repeating-linear-gradient(${angle}deg, ${fg} 0 ${on}px, transparent ${on}px ${period}px)`,
-  });
-  switch (pat) {
-    case 'gray0625': return { image: `linear-gradient(${mix(6)}, ${mix(6)})` };
-    case 'gray125': return { image: `linear-gradient(${mix(13)}, ${mix(13)})` };
-    case 'lightGray': return checker(mix(50), bg);
-    case 'mediumGray': return checker(fg, bg);
-    case 'darkGray':
-    case 'darkGrid':
-    case 'darkTrellis': return checker(fg, mix(50));
-    case 'darkHorizontal': return lines(180, 2, 4);
-    case 'lightHorizontal': return lines(180, 1, 4);
-    case 'darkVertical': return lines(90, 2, 4);
-    case 'lightVertical': return lines(90, 1, 4);
-    case 'darkDown': return lines(45, 2, 4);
-    case 'lightDown': return lines(45, 1, 4);
-    case 'darkUp': return lines(-45, 2, 4);
-    case 'lightUp': return lines(-45, 1, 4);
-    case 'lightGrid': return { image: `${lines(0, 1, 4).image}, ${lines(90, 1, 4).image}` };
-    case 'lightTrellis': return { image: `${lines(45, 1, 4).image}, ${lines(-45, 1, 4).image}` };
-    default: return { image: `linear-gradient(${mix(50)}, ${mix(50)})` };
+const patternCache = new Map<string, CanvasPattern | string>();
+
+/** Excel fill patterns as small tiles: rows of '#' (pattern colour) and '.' (background). */
+const PATTERN_TILES: Record<string, string[]> = {
+  gray0625: ['#...', '....', '....', '....'],
+  gray125: ['#...', '....', '..#.', '....'],
+  lightGray: ['#.', '..'],
+  mediumGray: ['#.', '.#'],
+  darkGray: ['##', '#.'],
+  darkTrellis: ['##', '#.'],
+  darkGrid: ['##', '#.'],
+  darkHorizontal: ['####', '####', '....', '....'],
+  lightHorizontal: ['####', '....', '....', '....'],
+  darkVertical: ['##..', '##..', '##..', '##..'],
+  lightVertical: ['#...', '#...', '#...', '#...'],
+  darkDown: ['##..', '.##.', '..##', '#..#'],
+  lightDown: ['#...', '.#..', '..#.', '...#'],
+  darkUp: ['..##', '.##.', '##..', '#..#'],
+  lightUp: ['...#', '..#.', '.#..', '#...'],
+  lightGrid: ['####', '#...', '#...', '#...'],
+  lightTrellis: ['#..#', '.##.', '.##.', '#..#'],
+};
+
+function fillStyleFor(ctx: CanvasRenderingContext2D, k: string): CanvasPattern | string {
+  if (!k.includes('|')) return k;
+  let p = patternCache.get(k);
+  if (!p) {
+    const [pat, fg, bg] = k.split('|');
+    const tile = PATTERN_TILES[pat] ?? ['#.', '.#'];
+    const c = document.createElement('canvas');
+    c.width = tile[0].length;
+    c.height = tile.length;
+    const t = c.getContext('2d')!;
+    t.fillStyle = bg;
+    t.fillRect(0, 0, c.width, c.height);
+    t.fillStyle = fg;
+    tile.forEach((row, y) => [...row].forEach((ch, x) => ch === '#' && t.fillRect(x, y, 1, 1)));
+    p = ctx.createPattern(c, 'repeat') ?? bg;
+    patternCache.set(k, p);
   }
+  return p;
+}
+
+type Side = { w: number; style: string; color: string };
+const sideCache = new Map<string, Side>();
+/** Parses "2px dashed #D9D9D9" (from the model) once. */
+function parseSide(css: string, fg: string): Side {
+  let s = sideCache.get(css);
+  if (!s) {
+    const [w, style, ...color] = css.split(' ');
+    s = { w: parseInt(w, 10) || 1, style, color: color.join(' ') };
+    sideCache.set(css, s);
+  }
+  return s.color.startsWith('var(') ? { ...s, color: fg } : s;
 }
 
 /**
- * Cell border overlay. Each line is centred on the grid line, as in Excel, so a
- * cell's right border and its neighbour's left border land on the same pixels.
+ * Cell borders, centred on the grid line as in Excel, so a cell's right border
+ * and its neighbour's left border land on the same pixels. Batched by look.
  */
-function borderEl(bd: NonNullable<CellStyle['bd']>, left: number, top: number, w: number, h: number) {
-  const width = (css: string | null) => (css ? parseInt(css, 10) : 0);
-  const [t, r, b, l] = bd.map(width);
-  const e = el('div', 'bd');
-  const x = left - Math.ceil(l / 2);
-  const y = top - Math.ceil(t / 2);
-  place(e, x, y, left + w + Math.floor(r / 2) - x, top + h + Math.floor(b / 2) - y);
-  const st = e.style;
-  if (bd[0]) st.borderTop = bd[0];
-  if (bd[1]) st.borderRight = bd[1];
-  if (bd[2]) st.borderBottom = bd[2];
-  if (bd[3]) st.borderLeft = bd[3];
-  return e;
+function paintBorders(
+  ctx: CanvasRenderingContext2D,
+  list: [NonNullable<CellStyle['bd']>, number, number, number, number][],
+  fg: string,
+) {
+  const solid = new Map<string, number[]>();
+  const stroked = new Map<string, number[]>(); // key style|w|color → x1,y1,x2,y2…
+  const line = (css: string | null, horizontal: boolean, at: number, from: number, to: number) => {
+    if (!css) return;
+    const sd = parseSide(css, fg);
+    const lo = at - Math.ceil(sd.w / 2);
+    if (sd.style === 'solid') {
+      let a = solid.get(sd.color);
+      if (!a) solid.set(sd.color, (a = []));
+      if (horizontal) a.push(from, lo, to - from, sd.w);
+      else a.push(lo, from, sd.w, to - from);
+      return;
+    }
+    if (sd.style === 'double') {
+      line(`1px solid ${sd.color}`, horizontal, lo + 1, from, to);
+      line(`1px solid ${sd.color}`, horizontal, lo + 3, from, to);
+      return;
+    }
+    const k = `${sd.style}|${sd.w}|${sd.color}`;
+    let a = stroked.get(k);
+    if (!a) stroked.set(k, (a = []));
+    const mid = lo + sd.w / 2;
+    if (horizontal) a.push(from, mid, to, mid);
+    else a.push(mid, from, mid, to);
+  };
+  for (const [bd, x, y, w, h] of list) {
+    line(bd[0], true, y, x, x + w);
+    line(bd[2], true, y + h, x, x + w);
+    line(bd[3], false, x, y, y + h);
+    line(bd[1], false, x + w, y, y + h);
+  }
+  for (const [color, r] of solid) {
+    ctx.fillStyle = color;
+    ctx.beginPath();
+    for (let i = 0; i < r.length; i += 4) ctx.rect(r[i], r[i + 1], r[i + 2], r[i + 3]);
+    ctx.fill();
+  }
+  for (const [k, segs] of stroked) {
+    const [style, w, color] = k.split('|');
+    ctx.strokeStyle = color;
+    ctx.lineWidth = Number(w);
+    ctx.setLineDash(style === 'dotted' ? [1, 1] : [3, 2]);
+    ctx.beginPath();
+    for (let i = 0; i < segs.length; i += 4) {
+      ctx.moveTo(segs[i], segs[i + 1]);
+      ctx.lineTo(segs[i + 2], segs[i + 3]);
+    }
+    ctx.stroke();
+  }
+  ctx.setLineDash([]);
 }
 
 function place(e: HTMLElement, left: number, top: number, width: number, height: number) {
