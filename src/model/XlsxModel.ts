@@ -1,0 +1,508 @@
+import ExcelJS from 'exceljs';
+import JSZip from 'jszip';
+import type { CellData, CellInput, CellRange, CellStyle, Merge, ResizeAxis, RowData, SheetInfo, StylePatch, WholeLines } from '../shared/types';
+import { colName, type SheetModel, snapshotUndo, type Undoable, UserError } from './SheetModel';
+import {
+  charWidthToPx,
+  dateToInput,
+  formatDate,
+  formatNumber,
+  isDateFormat,
+  parseInput,
+  pointsToPx,
+  toCellStyle,
+} from './format';
+import { injectMacros, readMacroParts, type MacroParts } from './xlsmMacros';
+
+const DEFAULT_COL_PX = 64;
+const DEFAULT_ROW_PX = 20;
+const MAX_STYLE_CELLS = 500_000;
+const MAX_STYLE_LINES = 20_000;
+
+/** Parts ExcelJS cannot round-trip; their presence triggers a warning banner. */
+const LOSSY_PARTS: [RegExp, string][] = [
+  [/^xl\/charts\//, 'charts'],
+  [/^xl\/pivotTables\//, 'pivot tables'],
+  [/^xl\/slicers\//, 'slicers'],
+  [/^xl\/timelines\//, 'timelines'],
+  [/^xl\/threadedComments\//, 'threaded comments'],
+  [/^xl\/externalLinks\//, 'external links'],
+  [/^xl\/drawings\/vmlDrawing.*\.vml$|^xl\/ctrlProps\//, 'form controls'],
+];
+
+// Loose view of ExcelJS internals we rely on.
+type AnyWs = ExcelJS.Worksheet & {
+  _merges: Record<string, { model: { top: number; left: number; bottom: number; right: number } }>;
+  _rows: (ExcelJS.Row | undefined)[];
+  id: number;
+  mergeCellsWithoutStyle(range: string): void;
+  model: { merges: string[]; [k: string]: unknown };
+};
+type AnyWb = ExcelJS.Workbook & { _worksheets: (ExcelJS.Worksheet | undefined)[] };
+
+type Rect = { top: number; left: number; bottom: number; right: number };
+
+export class XlsxModel implements SheetModel {
+  readonly warnings: string[] = [];
+  /** VBA codeName per worksheet, so renamed sheets keep their module. */
+  private readonly codeNames = new Map<ExcelJS.Worksheet, string>();
+
+  private constructor(
+    private readonly wb: ExcelJS.Workbook,
+    private readonly macros: MacroParts | undefined,
+  ) {}
+
+  static async load(data: Uint8Array, isMacroFile: boolean): Promise<XlsxModel> {
+    const zip = await JSZip.loadAsync(data);
+    const wb = new ExcelJS.Workbook();
+    // ExcelJS' typings want a Node Buffer; a Uint8Array works at runtime.
+    await wb.xlsx.load(data as unknown as ArrayBuffer);
+    if (wb.worksheets.length === 0) wb.addWorksheet('Sheet1');
+
+    const macros = isMacroFile ? await readMacroParts(zip) : undefined;
+    const model = new XlsxModel(wb, macros);
+    for (const ws of wb.worksheets) {
+      const code = macros?.sheetCodeNames.get(ws.name);
+      if (code) model.codeNames.set(ws, code);
+    }
+
+    const lost = new Set<string>();
+    zip.forEach((path) => {
+      for (const [re, label] of LOSSY_PARTS) if (re.test(path)) lost.add(label);
+    });
+    if (lost.size) {
+      model.warnings.push(
+        `This workbook contains ${[...lost].join(', ')}, which Excel Reader cannot preserve. Saving will remove them.`,
+      );
+    }
+    if (isMacroFile && !macros) {
+      model.warnings.push('No VBA project was found in this macro-enabled workbook.');
+    }
+    for (const ws of wb.worksheets) normalizeSharedFormulas(ws);
+    return model;
+  }
+
+  // -------------------------------------------------------------------------
+  // Reading
+
+  private ws(sheet: number): AnyWs {
+    const ws = this.wb.worksheets[sheet];
+    if (!ws) throw new UserError(`Sheet ${sheet + 1} does not exist.`);
+    return ws as AnyWs;
+  }
+
+  sheets(): SheetInfo[] {
+    return this.wb.worksheets.map((w) => {
+      const ws = w as AnyWs;
+      const colWidths: Record<number, number> = {};
+      const defaultColWidth = ws.properties.defaultColWidth
+        ? charWidthToPx(ws.properties.defaultColWidth)
+        : DEFAULT_COL_PX;
+      const defaultRowHeight = ws.properties.defaultRowHeight
+        ? pointsToPx(ws.properties.defaultRowHeight)
+        : DEFAULT_ROW_PX;
+      const cols = (ws as unknown as { _columns?: ExcelJS.Column[] })._columns ?? [];
+      const colStyles: Record<number, CellStyle> = {};
+      const rowStyles: Record<number, CellStyle> = {};
+      cols.forEach((col, i) => {
+        if (!col) return;
+        if (col.hidden) colWidths[i] = 0;
+        else if (col.width) colWidths[i] = charWidthToPx(col.width);
+        const s = toCellStyle(col.style as Parameters<typeof toCellStyle>[0]);
+        if (s) colStyles[i] = s;
+      });
+      const rowHeights: Record<number, number> = {};
+      let hasFormulas = false;
+      ws.eachRow({ includeEmpty: true }, (row, n) => {
+        if (row.hidden) rowHeights[n - 1] = 0;
+        else if (row.height) rowHeights[n - 1] = pointsToPx(row.height);
+        const s = toCellStyle((row as unknown as { style?: Parameters<typeof toCellStyle>[0] }).style);
+        if (s) rowStyles[n - 1] = s;
+        if (!hasFormulas) {
+          row.eachCell((cell) => {
+            if (cell.type === ExcelJS.ValueType.Formula) hasFormulas = true;
+          });
+        }
+      });
+      const view = ws.views?.[0] as { state?: string; xSplit?: number; ySplit?: number } | undefined;
+      const frozen = view?.state === 'frozen';
+      return {
+        name: ws.name,
+        rowCount: ws.rowCount,
+        colCount: Math.max(ws.columnCount, cols.length),
+        colWidths,
+        rowHeights,
+        defaultColWidth,
+        defaultRowHeight,
+        frozenRows: frozen ? view?.ySplit ?? 0 : 0,
+        frozenCols: frozen ? view?.xSplit ?? 0 : 0,
+        merges: Object.values(ws._merges).map(({ model: m }) => [m.top - 1, m.left - 1, m.bottom - 1, m.right - 1] as Merge),
+        hasFormulas,
+        colStyles,
+        rowStyles,
+      };
+    });
+  }
+
+  getRows(sheet: number, from: number, to: number): RowData[] {
+    const ws = this.ws(sheet);
+    const out: RowData[] = [];
+    const last = Math.min(to, ws.rowCount);
+    for (let r = from; r < last; r++) {
+      const row = ws.findRow(r + 1);
+      const cells: (CellData | null)[] = [];
+      // Not row.eachCell(): it skips cells without a value, which hides styled empty cells.
+      const rowCells = (row as unknown as { _cells?: (ExcelJS.Cell | undefined)[] } | undefined)?._cells ?? [];
+      rowCells.forEach((cell, i) => {
+        if (!cell || cell.type === ExcelJS.ValueType.Merge) return;
+        const d = cellData(cell);
+        if (d) cells[i] = d;
+      });
+      for (let i = 0; i < cells.length; i++) if (cells[i] === undefined) cells[i] = null;
+      out.push({ r, cells });
+    }
+    return out;
+  }
+
+  getText(sheet: number, r: number, c: number): string {
+    const row = this.ws(sheet).findRow(r + 1);
+    const cell = row?.findCell(c + 1);
+    return (cell && cellData(cell)?.v) ?? '';
+  }
+
+  // -------------------------------------------------------------------------
+  // Cell edits
+
+  setCells(sheet: number, inputs: CellInput[]): Undoable {
+    const ws = this.ws(sheet);
+    type Snap = { cell: ExcelJS.Cell; value: ExcelJS.CellValue; style: Partial<ExcelJS.Style> };
+    const snap = (): Snap[] =>
+      inputs.map(({ r, c }) => {
+        const cell = ws.getCell(r + 1, c + 1);
+        return { cell, value: cell.value, style: cell.style };
+      });
+    const restore = (s: Snap[]) => {
+      for (let i = s.length - 1; i >= 0; i--) {
+        s[i].cell.value = s[i].value;
+        s[i].cell.style = s[i].style;
+      }
+    };
+    return snapshotUndo(snap, restore, () => {
+      for (const { r, c, input } of inputs) this.applyInput(ws.getCell(r + 1, c + 1), input);
+    });
+  }
+
+  private applyInput(cell: ExcelJS.Cell, input: string) {
+    const p = parseInput(input);
+    const numFmt = cell.numFmt;
+    const withFmt = (fmt: string) => {
+      cell.style = { ...cell.style, numFmt: fmt };
+    };
+    switch (p.kind) {
+      case 'empty':
+        cell.value = null;
+        break;
+      case 'formula':
+        cell.value = { formula: p.formula } as ExcelJS.CellFormulaValue;
+        this.wb.calcProperties.fullCalcOnLoad = true;
+        break;
+      case 'number':
+        cell.value = p.value;
+        if (p.percent && !numFmt?.includes('%')) withFmt(Number.isInteger(p.value * 100) ? '0%' : '0.00%');
+        break;
+      case 'boolean':
+        cell.value = p.value;
+        break;
+      case 'date':
+        cell.value = p.value;
+        if (!isDateFormat(numFmt)) withFmt(p.hasTime ? 'yyyy-mm-dd hh:mm:ss' : 'yyyy-mm-dd');
+        break;
+      case 'string':
+        cell.value = p.value;
+        break;
+    }
+  }
+
+  // -------------------------------------------------------------------------
+  // Formatting
+
+  setStyle(sheet: number, range: CellRange, patch: StylePatch, whole?: WholeLines): Undoable {
+    const ws = this.ws(sheet);
+    const { r1, c1, r2, c2 } = range;
+    const lineCount = (whole?.cols ? whole.cols[1] - whole.cols[0] + 1 : 0) + (whole?.rows ? whole.rows[1] - whole.rows[0] + 1 : 0);
+    if ((r2 - r1 + 1) * (c2 - c1 + 1) > MAX_STYLE_CELLS || lineCount > MAX_STYLE_LINES) {
+      throw new UserError('Selection is too large to format. Select fewer cells.');
+    }
+    // Whole columns/rows carry their own style, so empty cells (and cells added
+    // later) pick it up, exactly as in Excel. Assign new objects rather than using
+    // ExcelJS' column.fill setters, which mutate style objects shared between cells.
+    type Styled = { style: Partial<ExcelJS.Style> };
+    const targets: Styled[] = [];
+    if (whole?.cols) for (let c = whole.cols[0]; c <= whole.cols[1]; c++) targets.push(ws.getColumn(c + 1) as unknown as Styled);
+    if (whole?.rows) for (let r = whole.rows[0]; r <= whole.rows[1]; r++) targets.push(ws.getRow(r + 1) as unknown as Styled);
+    for (let r = r1; r <= r2; r++) for (let c = c1; c <= c2; c++) targets.push(ws.getCell(r + 1, c + 1));
+    type Snap = Partial<ExcelJS.Style>[];
+    const snap = (): Snap => targets.map((t) => t.style);
+    const restore = (s: Snap) => targets.forEach((t, i) => (t.style = s[i]));
+    return snapshotUndo(snap, restore, () => {
+      for (const t of targets) t.style = applyPatch(t.style ?? {}, patch);
+    });
+  }
+
+  resize(sheet: number, axis: ResizeAxis, indices: number[], px: number | null): Undoable {
+    const ws = this.ws(sheet);
+    const items = indices.map((i) => (axis === 'col' ? ws.getColumn(i + 1) : ws.getRow(i + 1)));
+    const value = px === null ? undefined : axis === 'col' ? Math.max(0, (px - 5) / 7) : (px * 3) / 4;
+    const get = (it: ExcelJS.Column | ExcelJS.Row) =>
+      axis === 'col' ? (it as ExcelJS.Column).width : (it as ExcelJS.Row).height;
+    const set = (it: ExcelJS.Column | ExcelJS.Row, v: number | undefined) => {
+      if (axis === 'col') (it as ExcelJS.Column).width = v as number;
+      else (it as ExcelJS.Row).height = v as number;
+    };
+    const before = items.map(get);
+    items.forEach((it) => set(it, value));
+    return {
+      undo: () => items.forEach((it, k) => set(it, before[k])),
+      redo: () => items.forEach((it) => set(it, value)),
+    };
+  }
+
+  // -------------------------------------------------------------------------
+  // Structural edits — undo via whole-sheet snapshots, which is simple and exact.
+
+  private sheetSnapshot(ws: AnyWs) {
+    return () => ({ model: ws.model, merges: Object.values(ws._merges).map((m) => ({ ...m.model })) });
+  }
+
+  private sheetRestore(ws: AnyWs) {
+    return (s: { model: AnyWs['model']; merges: Rect[] }) => {
+      ws._merges = {};
+      ws.model = s.model;
+      for (const m of s.merges) ws.mergeCellsWithoutStyle(rectToRange(m));
+    };
+  }
+
+  /** Runs `fn` with merges detached, then re-applies them through `map`. */
+  private withMerges(ws: AnyWs, map: (m: Rect) => Rect | null, fn: () => void) {
+    const merges = Object.values(ws._merges).map((m) => ({ ...m.model }));
+    for (const m of merges) ws.unMergeCells(m.top, m.left, m.bottom, m.right);
+    fn();
+    for (const m of merges) {
+      const n = map(m);
+      if (n && n.bottom >= n.top && n.right >= n.left && (n.bottom > n.top || n.right > n.left)) {
+        ws.mergeCellsWithoutStyle(rectToRange(n));
+      }
+    }
+  }
+
+  private structural(sheet: number, map: (m: Rect) => Rect | null, fn: (ws: AnyWs) => void): Undoable {
+    const ws = this.ws(sheet);
+    return snapshotUndo(this.sheetSnapshot(ws), this.sheetRestore(ws), () => this.withMerges(ws, map, () => fn(ws)));
+  }
+
+  insertRows(sheet: number, at: number, count: number): Undoable {
+    const A = at + 1;
+    return this.structural(
+      sheet,
+      (m) => ({ ...m, top: shiftIns(m.top, A, count), bottom: m.bottom >= A ? m.bottom + count : m.bottom }),
+      (ws) => ws.spliceRows(A, 0, ...Array.from({ length: count }, () => [])),
+    );
+  }
+
+  deleteRows(sheet: number, at: number, count: number): Undoable {
+    const A = at + 1;
+    return this.structural(
+      sheet,
+      (m) => ({ ...m, top: shiftDelStart(m.top, A, count), bottom: shiftDelEnd(m.bottom, A, count) }),
+      (ws) => ws.spliceRows(A, count),
+    );
+  }
+
+  insertCols(sheet: number, at: number, count: number): Undoable {
+    const A = at + 1;
+    return this.structural(
+      sheet,
+      (m) => ({ ...m, left: shiftIns(m.left, A, count), right: m.right >= A ? m.right + count : m.right }),
+      (ws) => ws.spliceColumns(A, 0, ...Array.from({ length: count }, () => [])),
+    );
+  }
+
+  deleteCols(sheet: number, at: number, count: number): Undoable {
+    const A = at + 1;
+    return this.structural(
+      sheet,
+      (m) => ({ ...m, left: shiftDelStart(m.left, A, count), right: shiftDelEnd(m.right, A, count) }),
+      (ws) => ws.spliceColumns(A, count),
+    );
+  }
+
+  // -------------------------------------------------------------------------
+  // Sheets
+
+  addSheet(): Undoable {
+    const names = new Set(this.wb.worksheets.map((w) => w.name.toLowerCase()));
+    let n = this.wb.worksheets.length + 1;
+    while (names.has(`sheet${n}`)) n++;
+    const ws = this.wb.addWorksheet(`Sheet${n}`) as AnyWs;
+    const wb = this.wb as AnyWb;
+    return {
+      undo: () => this.wb.removeWorksheet(ws.id),
+      redo: () => {
+        wb._worksheets[ws.id] = ws;
+      },
+    };
+  }
+
+  renameSheet(sheet: number, name: string): Undoable {
+    const ws = this.ws(sheet);
+    const clean = validateSheetName(
+      name,
+      this.wb.worksheets.filter((w) => w !== ws).map((w) => w.name),
+    );
+    const before = ws.name;
+    ws.name = clean;
+    return { undo: () => (ws.name = before), redo: () => (ws.name = clean) };
+  }
+
+  deleteSheet(sheet: number): Undoable {
+    if (this.wb.worksheets.length <= 1) throw new UserError('A workbook must contain at least one sheet.');
+    const ws = this.ws(sheet);
+    const wb = this.wb as AnyWb;
+    this.wb.removeWorksheet(ws.id);
+    return {
+      undo: () => {
+        wb._worksheets[ws.id] = ws;
+      },
+      redo: () => this.wb.removeWorksheet(ws.id),
+    };
+  }
+
+  // -------------------------------------------------------------------------
+
+  async serialize(): Promise<Uint8Array> {
+    const buf = new Uint8Array(await this.wb.xlsx.writeBuffer());
+    if (!this.macros) return buf;
+    const names = new Map<string, string>();
+    for (const ws of this.wb.worksheets) {
+      const code = this.codeNames.get(ws);
+      if (code) names.set(ws.name, code);
+    }
+    return injectMacros(buf, this.macros, names);
+  }
+
+  /** Exposed for tests. */
+  get workbook(): ExcelJS.Workbook {
+    return this.wb;
+  }
+}
+
+// ---------------------------------------------------------------------------
+// Helpers
+
+/** New style object with the patch applied; never mutates shared style parts. */
+function applyPatch(style: Partial<ExcelJS.Style>, patch: StylePatch): Partial<ExcelJS.Style> {
+  const s: Partial<ExcelJS.Style> = { ...style };
+  if (patch.fill !== undefined) {
+    if (patch.fill === null) delete s.fill;
+    else s.fill = { type: 'pattern', pattern: 'solid', fgColor: { argb: 'FF' + patch.fill.toUpperCase() } };
+  }
+  if (patch.color !== undefined) {
+    const font = { ...(s.font ?? {}) };
+    if (patch.color === null) delete font.color;
+    else font.color = { argb: 'FF' + patch.color.toUpperCase() };
+    s.font = font;
+  }
+  return s;
+}
+
+function rectToRange(m: Rect): string {
+  return `${colName(m.left - 1)}${m.top}:${colName(m.right - 1)}${m.bottom}`;
+}
+
+const shiftIns = (x: number, A: number, n: number) => (x >= A ? x + n : x);
+/** New start index of a span after deleting [A, A+n-1]. */
+const shiftDelStart = (x: number, A: number, n: number) => (x < A ? x : x >= A + n ? x - n : A);
+/** New end index of a span after deleting [A, A+n-1]. */
+const shiftDelEnd = (x: number, A: number, n: number) => (x < A ? x : x >= A + n ? x - n : A - 1);
+
+const INVALID_SHEET_CHARS = /[\\/?*[\]:]/;
+
+export function validateSheetName(raw: string, others: string[]): string {
+  const name = raw.trim();
+  if (!name) throw new UserError('Sheet name cannot be empty.');
+  if (name.length > 31) throw new UserError('Sheet name must be 31 characters or fewer.');
+  if (INVALID_SHEET_CHARS.test(name)) throw new UserError('Sheet name cannot contain \\ / ? * [ ] :');
+  if (name.startsWith("'") || name.endsWith("'")) throw new UserError('Sheet name cannot start or end with an apostrophe.');
+  if (others.some((o) => o.toLowerCase() === name.toLowerCase())) {
+    throw new UserError(`A sheet named "${name}" already exists.`);
+  }
+  return name;
+}
+
+/** Turn shared formulas into plain ones so individual cells can be edited safely. */
+function normalizeSharedFormulas(ws: ExcelJS.Worksheet) {
+  const pending: [ExcelJS.Cell, ExcelJS.CellFormulaValue][] = [];
+  ws.eachRow((row) =>
+    row.eachCell((cell) => {
+      if (cell.type !== ExcelJS.ValueType.Formula) return;
+      const v = cell.value as ExcelJS.CellFormulaValue & { sharedFormula?: string; shareType?: string };
+      if (v.sharedFormula || v.shareType === 'shared') {
+        pending.push([cell, { formula: cell.formula, result: v.result } as ExcelJS.CellFormulaValue]);
+      }
+    }),
+  );
+  for (const [cell, value] of pending) cell.value = value;
+}
+
+function richTextToString(v: unknown): string {
+  if (typeof v === 'string') return v;
+  if (v && typeof v === 'object' && 'richText' in v) {
+    return (v as ExcelJS.CellRichTextValue).richText.map((t) => t.text).join('');
+  }
+  return v == null ? '' : String(v);
+}
+
+/** Display text + kind for a raw value (or formula result). */
+function display(value: unknown, numFmt: string | undefined): Pick<CellData, 'v' | 'k' | 'n'> & { e?: string } {
+  if (value == null) return { v: '', k: 's' };
+  if (typeof value === 'number') {
+    const v = formatNumber(value, numFmt);
+    return { v, k: 'n', e: String(value), n: value };
+  }
+  if (typeof value === 'boolean') return { v: value ? 'TRUE' : 'FALSE', k: 'b' };
+  if (value instanceof Date) return { v: formatDate(value, numFmt), k: 'd', e: dateToInput(value) };
+  if (typeof value === 'string') return { v: value, k: 's' };
+  if (typeof value === 'object') {
+    if ('error' in value) return { v: String((value as ExcelJS.CellErrorValue).error), k: 'e' };
+    if ('richText' in value) return { v: richTextToString(value), k: 's' };
+    if ('hyperlink' in value) return { v: richTextToString((value as ExcelJS.CellHyperlinkValue).text), k: 's' };
+  }
+  return { v: String(value), k: 's' };
+}
+
+function cellData(cell: ExcelJS.Cell): CellData | null {
+  const s = toCellStyle(cell.style as Parameters<typeof toCellStyle>[0]);
+  const value = cell.value;
+  if (value == null) return s ? { v: '', k: 's', s } : null;
+
+  let out: CellData;
+  if (cell.type === ExcelJS.ValueType.Formula) {
+    const fv = value as ExcelJS.CellFormulaValue;
+    const formula = '=' + (cell.formula ?? fv.formula);
+    if (fv.result === undefined) {
+      out = { v: formula, k: 's', f: true, pending: true };
+    } else {
+      const d = display(fv.result, cell.numFmt);
+      out = { v: d.v, k: d.k, f: true, e: formula };
+      if (d.n !== undefined) out.n = d.n;
+    }
+  } else {
+    const d = display(value, cell.numFmt);
+    out = { v: d.v, k: d.k };
+    if (d.n !== undefined) out.n = d.n;
+    if (d.e !== undefined && d.e !== d.v) out.e = d.e;
+    if (d.k === 's' && d.v.startsWith('=')) out.e = "'" + d.v;
+  }
+  if (s) out.s = s;
+  return out;
+}

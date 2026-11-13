@@ -1,0 +1,212 @@
+import { readFileSync } from 'node:fs';
+import ExcelJS from 'exceljs';
+import JSZip from 'jszip';
+import { describe, expect, it } from 'vitest';
+import { XlsxModel } from '../../src/model/XlsxModel';
+
+const fixture = (n: string) => new Uint8Array(readFileSync(new URL(`../fixtures/${n}`, import.meta.url)));
+const reload = async (buf: Uint8Array) => {
+  const wb = new ExcelJS.Workbook();
+  await wb.xlsx.load(buf as unknown as ArrayBuffer);
+  return wb;
+};
+
+describe('XlsxModel reading', () => {
+  it('lists sheets with layout info', async () => {
+    const m = await XlsxModel.load(fixture('styled.xlsx'), false);
+    const [sales, notes, big] = m.sheets();
+    expect([sales.name, notes.name, big.name]).toEqual(['Sales', 'Notes', 'Big']);
+    expect(sales.frozenRows).toBe(1);
+    expect(sales.frozenCols).toBe(1);
+    expect(sales.merges).toContainEqual([8, 0, 8, 2]);
+    expect(sales.colWidths[0]).toBe(18 * 7 + 5);
+    expect(sales.rowHeights[11]).toBe(40);
+    expect(sales.hasFormulas).toBe(true);
+    expect(big.rowCount).toBe(5000);
+  });
+
+  it('formats values like Excel', async () => {
+    const m = await XlsxModel.load(fixture('styled.xlsx'), false);
+    const rows = m.getRows(0, 0, 12);
+    const at = (r: number, c: number) => rows[r].cells[c];
+    expect(at(0, 0)).toMatchObject({ v: 'Region', s: { b: true, bg: '#4472C4', color: '#FFFFFF', align: 'center' } });
+    expect(at(1, 2)).toMatchObject({ v: '$9.50', k: 'n', e: '9.5' });
+    expect(at(1, 3)).toMatchObject({ v: '$1,140.00', f: true, e: '=B2*C2' });
+    expect(at(1, 4)).toMatchObject({ v: '15 Jan 2026', k: 'd', e: '2026-01-15' });
+    expect(at(1, 5)?.v).toMatch(/%$/);
+    expect(at(9, 0)?.v).toBe('Rich text');
+    expect(at(10, 0)?.v).toBe('Link');
+    expect(at(10, 1)).toMatchObject({ v: 'TRUE', k: 'b' });
+    expect(at(10, 2)).toMatchObject({ v: '#DIV/0!', k: 'e' });
+    expect(at(8, 1)).toBeFalsy(); // merged slave
+  });
+});
+
+describe('XlsxModel editing', () => {
+  it('edits values and formulas, keeps styles, and undoes', async () => {
+    const m = await XlsxModel.load(fixture('styled.xlsx'), false);
+    const u = m.setCells(0, [
+      { r: 1, c: 1, input: '150' },
+      { r: 1, c: 3, input: '=B2*C2*2' },
+      { r: 0, c: 0, input: 'Area' },
+      { r: 13, c: 0, input: '2026-05-01' },
+      { r: 13, c: 1, input: '12.5%' },
+    ]);
+    let rows = m.getRows(0, 0, 14);
+    expect(rows[1].cells[1]?.v).toBe('150');
+    expect(rows[1].cells[3]).toMatchObject({ pending: true, v: '=B2*C2*2' });
+    expect(rows[0].cells[0]).toMatchObject({ v: 'Area', s: { b: true, bg: '#4472C4' } });
+    expect(rows[13].cells[0]).toMatchObject({ v: '2026-05-01', k: 'd' });
+    expect(rows[13].cells[1]?.v).toBe('12.50%');
+
+    const out = await m.serialize();
+    const wbXml = await (await JSZip.loadAsync(out)).file('xl/workbook.xml')!.async('string');
+    expect(wbXml).toMatch(/<calcPr[^>]*fullCalcOnLoad="1"/);
+    const wb = await reload(out);
+    const ws = wb.getWorksheet('Sales')!;
+    expect(ws.getCell('B2').value).toBe(150);
+    expect((ws.getCell('D2').value as ExcelJS.CellFormulaValue).formula).toBe('B2*C2*2');
+    expect(ws.getCell('A1').font?.bold).toBe(true);
+    expect(ws.getCell('C3').numFmt).toBe('"$"#,##0.00');
+
+    u.undo();
+    rows = m.getRows(0, 0, 14);
+    expect(rows[1].cells[1]?.v).toBe('120');
+    expect(rows[0].cells[0]?.v).toBe('Region');
+    u.redo();
+    expect(m.getRows(0, 1, 2)[0].cells[1]?.v).toBe('150');
+  });
+
+  it('inserts and deletes rows/cols, shifting merges, with undo', async () => {
+    const m = await XlsxModel.load(fixture('styled.xlsx'), false);
+    const ins = m.insertRows(0, 2, 2);
+    expect(m.getRows(0, 4, 5)[0].cells[0]?.v).toBe('South');
+    expect(m.sheets()[0].merges).toContainEqual([10, 0, 10, 2]);
+    expect(m.getRows(0, 2, 3)[0].cells.filter(Boolean)).toHaveLength(0);
+    ins.undo();
+    expect(m.getRows(0, 2, 3)[0].cells[0]?.v).toBe('South');
+    expect(m.sheets()[0].merges).toEqual([[8, 0, 8, 2]]);
+
+    const delC = m.deleteCols(0, 1, 1); // remove Units; merge A9:C9 → A9:B9
+    expect(m.getRows(0, 0, 1)[0].cells[1]?.v).toBe('Price');
+    expect(m.sheets()[0].merges).toEqual([[8, 0, 8, 1]]);
+    expect(m.sheets()[0].colWidths[1]).toBe(12 * 7 + 5);
+    delC.undo();
+    expect(m.getRows(0, 0, 1)[0].cells[1]?.v).toBe('Units');
+
+    m.insertCols(0, 0, 1);
+    expect(m.getRows(0, 0, 1)[0].cells[1]?.v).toBe('Region');
+    m.deleteRows(0, 0, 1);
+    const wb = await reload(await m.serialize());
+    expect(wb.getWorksheet('Sales')!.getCell('B1').value).toBe('North');
+  });
+
+  it('adds, renames and deletes sheets with undo', async () => {
+    const m = await XlsxModel.load(fixture('styled.xlsx'), false);
+    const add = m.addSheet();
+    expect(m.sheets().map((s) => s.name)).toEqual(['Sales', 'Notes', 'Big', 'Sheet4']);
+    expect(() => m.renameSheet(3, 'notes')).toThrow(/already exists/);
+    expect(() => m.renameSheet(3, 'a/b')).toThrow();
+    m.renameSheet(3, 'Summary');
+    const del = m.deleteSheet(1);
+    expect(m.sheets().map((s) => s.name)).toEqual(['Sales', 'Big', 'Summary']);
+    del.undo();
+    expect(m.sheets().map((s) => s.name)).toEqual(['Sales', 'Notes', 'Big', 'Summary']);
+    add.undo();
+    expect(m.sheets().map((s) => s.name)).toEqual(['Sales', 'Notes', 'Big']);
+    add.redo();
+    const wb = await reload(await m.serialize());
+    expect(wb.worksheets.map((w) => w.name)).toEqual(['Sales', 'Notes', 'Big', 'Summary']);
+  });
+});
+
+describe('XlsxModel formatting', () => {
+  it('sets fill and text colour without touching other styles, with undo', async () => {
+    const m = await XlsxModel.load(fixture('styled.xlsx'), false);
+    const u = m.setStyle(0, { r1: 0, c1: 0, r2: 1, c2: 1 }, { fill: 'ffff00' });
+    let rows = m.getRows(0, 0, 2);
+    expect(rows[0].cells[0]?.s).toMatchObject({ bg: '#FFFF00', b: true, align: 'center' });
+    expect(rows[1].cells[1]?.s).toMatchObject({ bg: '#FFFF00', color: '#000000' });
+    expect(m.getRows(0, 2, 3)[0].cells[1]?.s?.bg).toBeUndefined(); // B3 untouched, no shared-style leak
+
+    m.setStyle(0, { r1: 1, c1: 0, r2: 1, c2: 0 }, { color: 'FF0000' });
+    expect(m.getRows(0, 1, 2)[0].cells[0]?.s?.color).toBe('#FF0000');
+
+    const wb = await reload(await m.serialize());
+    const ws = wb.getWorksheet('Sales')!;
+    expect((ws.getCell('B2').fill as ExcelJS.FillPattern).fgColor?.argb).toBe('FFFFFF00');
+    expect(ws.getCell('C2').numFmt).toBe('"$"#,##0.00');
+
+    u.undo();
+    rows = m.getRows(0, 0, 2);
+    expect(rows[0].cells[0]?.s?.bg).toBe('#4472C4');
+    expect(rows[1].cells[1]?.s?.bg).toBeUndefined();
+
+    m.setStyle(0, { r1: 0, c1: 0, r2: 0, c2: 0 }, { fill: null });
+    expect(m.getRows(0, 0, 1)[0].cells[0]?.s?.bg).toBeUndefined();
+  });
+
+  it('fills empty cells in a range', async () => {
+    const m = await XlsxModel.load(fixture('styled.xlsx'), false);
+    m.setStyle(0, { r1: 5, c1: 0, r2: 5, c2: 7 }, { fill: '00B0F0' }); // row 6 is empty
+    const row = m.getRows(0, 5, 6)[0];
+    for (let c = 0; c <= 7; c++) expect(row.cells[c]).toMatchObject({ v: '', s: { bg: '#00B0F0' } });
+  });
+
+  it('fills whole columns, including empty cells beyond the data, with undo', async () => {
+    const m = await XlsxModel.load(fixture('styled.xlsx'), false);
+    const u = m.setStyle(0, { r1: 0, c1: 7, r2: 11, c2: 7 }, { fill: 'FFFF00' }, { cols: [7, 7] }); // column H
+    expect(m.sheets()[0].colStyles[7]).toMatchObject({ bg: '#FFFF00' });
+    expect(m.getRows(0, 3, 4)[0].cells[7]?.s?.bg).toBe('#FFFF00');
+    const ws = (await reload(await m.serialize())).getWorksheet('Sales')!;
+    expect((ws.getColumn(8).fill as ExcelJS.FillPattern)?.fgColor?.argb).toBe('FFFFFF00');
+    expect((ws.getCell('H500').fill as ExcelJS.FillPattern)?.fgColor?.argb).toBe('FFFFFF00'); // new cells inherit it
+    expect(ws.getColumn(1).fill).toBeUndefined();
+    u.undo();
+    expect(m.sheets()[0].colStyles[7]).toBeUndefined();
+    expect(m.getRows(0, 3, 4)[0].cells[7]?.s?.bg).toBeUndefined();
+  });
+
+  it('fills whole rows', async () => {
+    const m = await XlsxModel.load(fixture('styled.xlsx'), false);
+    m.setStyle(0, { r1: 7, c1: 0, r2: 7, c2: 5 }, { fill: 'C6EFCE' }, { rows: [7, 7] });
+    expect(m.sheets()[0].rowStyles[7]).toMatchObject({ bg: '#C6EFCE' });
+    expect(m.sheets()[0].rowStyles[6]?.bg).toBeUndefined(); // row 7 keeps only its bold style
+  });
+
+  it('resizes rows and columns, saves them, and undoes', async () => {
+    const m = await XlsxModel.load(fixture('styled.xlsx'), false);
+    const r = m.resize(0, 'row', [2, 3], 40);
+    const c = m.resize(0, 'col', [1], 120);
+    expect(m.sheets()[0].rowHeights[2]).toBe(40);
+    expect(m.sheets()[0].rowHeights[3]).toBe(40);
+    expect(m.sheets()[0].colWidths[1]).toBe(120);
+    const ws = (await reload(await m.serialize())).getWorksheet('Sales')!;
+    expect(ws.getRow(3).height).toBe(30);
+    expect(ws.getColumn(2).width).toBeCloseTo(115 / 7);
+    r.undo();
+    c.undo();
+    expect(m.sheets()[0].rowHeights[2]).toBeUndefined();
+    expect(m.sheets()[0].colWidths[1]).toBe(10 * 7 + 5);
+    m.resize(0, 'row', [11], null); // back to default
+    expect(m.sheets()[0].rowHeights[11]).toBeUndefined();
+  });
+});
+
+describe('xlsm macros', () => {
+  it('preserves vbaProject.bin and codeNames across edits and renames', async () => {
+    const src = fixture('macros.xlsm');
+    const original = await (await JSZip.loadAsync(src)).file('xl/vbaProject.bin')!.async('uint8array');
+    const m = await XlsxModel.load(src, true);
+    m.setCells(0, [{ r: 1, c: 1, input: '999' }]);
+    m.renameSheet(0, 'Renamed');
+    const out = await JSZip.loadAsync(await m.serialize());
+    expect(await out.file('xl/vbaProject.bin')!.async('uint8array')).toEqual(original);
+    expect(await out.file('[Content_Types].xml')!.async('string')).toContain('macroEnabled.main+xml');
+    expect(await out.file('xl/_rels/workbook.xml.rels')!.async('string')).toContain('vbaProject.bin');
+    expect(await out.file('xl/workbook.xml')!.async('string')).toMatch(/codeName="ThisWorkbook"/);
+    expect(await out.file('xl/worksheets/sheet1.xml')!.async('string')).toMatch(/<sheetPr[^>]*codeName="Sheet1"/);
+    const wb = await reload(await m.serialize());
+    expect(wb.getWorksheet('Renamed')!.getCell('B2').value).toBe(999);
+  });
+});

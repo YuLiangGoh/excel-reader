@@ -1,0 +1,6 @@
+{
+  // The JS debugger's Network view turns on Node's experimental network inspection
+  // inside the debugged extension host, which intermittently aborts it at startup
+  // (the F5 window then closes by itself). This project doesn't need it.
+  "debug.javascript.enableNetworkView": false
+}

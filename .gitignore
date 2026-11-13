@@ -1,0 +1,7 @@
+node_modules/
+dist/
+*.vsix
+.vscode-test/
+test/fixtures/big.csv
+dev/out/
+test/e2e/out/

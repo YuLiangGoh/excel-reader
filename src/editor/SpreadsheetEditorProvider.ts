@@ -1,0 +1,224 @@
+import * as vscode from 'vscode';
+import { UserError } from '../model/SheetModel';
+import type { EditRequest, ToHost, ToWebview } from '../shared/messages';
+import { SpreadsheetDocument } from './SpreadsheetDocument';
+
+const MAX_ROWS_PER_REQUEST = 2000;
+const MAX_COPY_CELLS = 1_000_000;
+
+export class SpreadsheetEditorProvider implements vscode.CustomEditorProvider<SpreadsheetDocument> {
+  static readonly xlsxViewType = 'excelReader.spreadsheet';
+  static readonly csvViewType = 'excelReader.csv';
+
+  static register(context: vscode.ExtensionContext): vscode.Disposable {
+    const provider = new SpreadsheetEditorProvider(context);
+    const options = { webviewOptions: { retainContextWhenHidden: true }, supportsMultipleEditorsPerDocument: false };
+    return vscode.Disposable.from(
+      vscode.window.registerCustomEditorProvider(SpreadsheetEditorProvider.xlsxViewType, provider, options),
+      vscode.window.registerCustomEditorProvider(SpreadsheetEditorProvider.csvViewType, provider, options),
+    );
+  }
+
+  private readonly _onDidChangeCustomDocument = new vscode.EventEmitter<
+    vscode.CustomDocumentEditEvent<SpreadsheetDocument>
+  >();
+  readonly onDidChangeCustomDocument = this._onDidChangeCustomDocument.event;
+
+  /** Warn once per session that structural edits don't rewrite formulas. */
+  private warnedFormulaShift = false;
+
+  constructor(private readonly context: vscode.ExtensionContext) {}
+
+  async openCustomDocument(
+    uri: vscode.Uri,
+    openContext: vscode.CustomDocumentOpenContext,
+  ): Promise<SpreadsheetDocument> {
+    if (!openContext.backupId) await this.confirmLargeFile(uri);
+    const doc = await SpreadsheetDocument.create(uri, openContext.backupId);
+    const sub = doc.onDidChange((e) => this._onDidChangeCustomDocument.fire(e));
+    doc.onDidDispose(() => sub.dispose());
+    return doc;
+  }
+
+  private async confirmLargeFile(uri: vscode.Uri) {
+    const limitMb = vscode.workspace.getConfiguration('excelReader').get<number>('maxFileSizeMB', 50);
+    const { size } = await vscode.workspace.fs.stat(uri);
+    if (limitMb > 0 && size > limitMb * 1024 * 1024) {
+      const open = 'Open Anyway';
+      const choice = await vscode.window.showWarningMessage(
+        `This file is ${(size / 1024 / 1024).toFixed(0)} MB. Opening it may be slow and use a lot of memory.`,
+        { modal: true },
+        open,
+      );
+      if (choice !== open) throw new Error('Opening cancelled: file is larger than excelReader.maxFileSizeMB.');
+    }
+  }
+
+  async resolveCustomEditor(document: SpreadsheetDocument, panel: vscode.WebviewPanel): Promise<void> {
+    const webview = panel.webview;
+    webview.options = {
+      enableScripts: true,
+      localResourceRoots: [
+        vscode.Uri.joinPath(this.context.extensionUri, 'dist'),
+        vscode.Uri.joinPath(this.context.extensionUri, 'media'),
+      ],
+    };
+    webview.html = this.html(webview);
+
+    const post = (msg: ToWebview) => webview.postMessage(msg);
+    const readOnly = vscode.workspace.fs.isWritableFileSystem(document.uri.scheme) === false;
+
+    const sendInit = () =>
+      post({
+        type: 'init',
+        fileName: document.uri.path.split('/').pop() ?? '',
+        kind: document.kind,
+        sheets: document.model.sheets(),
+        readOnly,
+        warnings: document.model.warnings,
+        gridlines: vscode.workspace.getConfiguration('excelReader').get('showGridlines', true),
+      });
+
+    const disposables: vscode.Disposable[] = [
+      document.onDidChangeModel((change) => post({ type: 'refresh', sheets: document.model.sheets(), ...change })),
+      webview.onDidReceiveMessage((msg: ToHost) => this.onMessage(document, msg, post, sendInit)),
+      vscode.workspace.onDidChangeConfiguration((e) => {
+        if (e.affectsConfiguration('excelReader.showGridlines')) sendInit();
+      }),
+    ];
+    panel.onDidDispose(() => disposables.forEach((d) => d.dispose()));
+  }
+
+  private async onMessage(
+    doc: SpreadsheetDocument,
+    msg: ToHost,
+    post: (m: ToWebview) => Thenable<boolean>,
+    sendInit: () => void,
+  ) {
+    try {
+      switch (msg.type) {
+        case 'ready':
+          sendInit();
+          break;
+        case 'getRows': {
+          const to = Math.min(msg.to, msg.from + MAX_ROWS_PER_REQUEST);
+          post({ type: 'rows', sheet: msg.sheet, reqId: msg.reqId, rows: doc.model.getRows(msg.sheet, msg.from, to) });
+          break;
+        }
+        case 'copyRange': {
+          const { sheet, r1, c1, r2, c2 } = msg;
+          if ((r2 - r1 + 1) * (c2 - c1 + 1) > MAX_COPY_CELLS) {
+            vscode.window.showWarningMessage('Selection is too large to copy.');
+            break;
+          }
+          const lines: string[] = [];
+          for (let r = r1; r <= r2; r++) {
+            const cells: string[] = [];
+            for (let c = c1; c <= c2; c++) cells.push(tsvField(doc.model.getText(sheet, r, c)));
+            lines.push(cells.join('\t'));
+          }
+          await vscode.env.clipboard.writeText(lines.join('\n'));
+          break;
+        }
+        case 'find': {
+          const { match, total } = findInSheet(doc, msg.sheet, msg.query, msg.r, msg.c, msg.backwards);
+          post({ type: 'found', reqId: msg.reqId, match, total });
+          break;
+        }
+        case 'edit':
+          if (await this.confirmEdit(doc, msg.edit)) doc.applyEdit(msg.edit);
+          else post({ type: 'refresh', sheets: doc.model.sheets() });
+          break;
+      }
+    } catch (err) {
+      const message = err instanceof Error ? err.message : String(err);
+      if (err instanceof UserError) vscode.window.showWarningMessage(message);
+      else vscode.window.showErrorMessage(`Excel Reader: ${message}`);
+      // Resync the UI (e.g. undo an optimistic tab rename).
+      post({ type: 'refresh', sheets: doc.model.sheets() });
+    }
+  }
+
+  private async confirmEdit(doc: SpreadsheetDocument, edit: EditRequest): Promise<boolean> {
+    if (edit.op === 'deleteSheet') {
+      const name = doc.model.sheets()[edit.sheet]?.name;
+      const choice = await vscode.window.showWarningMessage(
+        `Delete sheet "${name}"?`,
+        { modal: true, detail: 'You can undo this with Ctrl+Z / Cmd+Z until the editor is closed.' },
+        'Delete',
+      );
+      return choice === 'Delete';
+    }
+    const structural = ['insertRows', 'deleteRows', 'insertCols', 'deleteCols'].includes(edit.op);
+    if (structural && !this.warnedFormulaShift && 'sheet' in edit && doc.model.sheets()[edit.sheet]?.hasFormulas) {
+      this.warnedFormulaShift = true;
+      vscode.window.showInformationMessage(
+        'Excel Reader does not rewrite formula references when rows or columns move. Check formulas that point across the change.',
+      );
+    }
+    return true;
+  }
+
+  saveCustomDocument(doc: SpreadsheetDocument, cancellation: vscode.CancellationToken) {
+    return doc.save(cancellation);
+  }
+  saveCustomDocumentAs(doc: SpreadsheetDocument, destination: vscode.Uri, cancellation: vscode.CancellationToken) {
+    return doc.saveAs(destination, cancellation);
+  }
+  revertCustomDocument(doc: SpreadsheetDocument) {
+    return doc.revert();
+  }
+  backupCustomDocument(doc: SpreadsheetDocument, context: vscode.CustomDocumentBackupContext, cancellation: vscode.CancellationToken) {
+    return doc.backup(context.destination, cancellation);
+  }
+
+  private html(webview: vscode.Webview): string {
+    const asset = (...p: string[]) => webview.asWebviewUri(vscode.Uri.joinPath(this.context.extensionUri, ...p));
+    const nonce = [...crypto.getRandomValues(new Uint8Array(16))].map((b) => b.toString(16).padStart(2, '0')).join('');
+    return /* html */ `<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8">
+  <meta http-equiv="Content-Security-Policy" content="default-src 'none'; style-src ${webview.cspSource} 'unsafe-inline'; font-src ${webview.cspSource}; script-src 'nonce-${nonce}';">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <link rel="stylesheet" href="${asset('media', 'styles.css')}">
+  <title>Excel Reader</title>
+</head>
+<body>
+  <div id="app"></div>
+  <script nonce="${nonce}" src="${asset('dist', 'webview.js')}"></script>
+</body>
+</html>`;
+  }
+}
+
+const MAX_MATCHES = 100_000;
+
+/** Case-insensitive search of display text and formulas, row-major, wrapping. */
+function findInSheet(doc: SpreadsheetDocument, sheet: number, query: string, r: number, c: number, backwards: boolean) {
+  const q = query.toLowerCase();
+  const rowCount = doc.model.sheets()[sheet]?.rowCount ?? 0;
+  const matches: { r: number; c: number }[] = [];
+  if (q) {
+    for (let from = 0; from < rowCount && matches.length < MAX_MATCHES; from += MAX_ROWS_PER_REQUEST) {
+      for (const row of doc.model.getRows(sheet, from, from + MAX_ROWS_PER_REQUEST)) {
+        row.cells.forEach((cell, col) => {
+          if (cell && (cell.v.toLowerCase().includes(q) || cell.e?.toLowerCase().includes(q))) {
+            matches.push({ r: row.r, c: col });
+          }
+        });
+      }
+    }
+  }
+  if (!matches.length) return { match: null, total: 0 };
+  const after = (m: { r: number; c: number }) => m.r > r || (m.r === r && m.c > c);
+  const before = (m: { r: number; c: number }) => m.r < r || (m.r === r && m.c < c);
+  const match = backwards
+    ? [...matches].reverse().find(before) ?? matches[matches.length - 1]
+    : matches.find(after) ?? matches[0];
+  return { match, total: matches.length };
+}
+
+function tsvField(s: string): string {
+  return /[\t\n\r"]/.test(s) ? `"${s.replace(/"/g, '""')}"` : s;
+}

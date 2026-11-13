@@ -1,0 +1,36 @@
+import type { CellInput, CellRange, FileKind, ResizeAxis, RowData, SheetInfo, StylePatch, WholeLines } from './types';
+
+export type EditRequest =
+  | { op: 'setCells'; sheet: number; cells: CellInput[] }
+  | { op: 'insertRows'; sheet: number; at: number; count: number }
+  | { op: 'deleteRows'; sheet: number; at: number; count: number }
+  | { op: 'insertCols'; sheet: number; at: number; count: number }
+  | { op: 'deleteCols'; sheet: number; at: number; count: number }
+  | { op: 'setStyle'; sheet: number; range: CellRange; patch: StylePatch; whole?: WholeLines }
+  | { op: 'resize'; sheet: number; axis: ResizeAxis; indices: number[]; px: number | null }
+  | { op: 'addSheet' }
+  | { op: 'renameSheet'; sheet: number; name: string }
+  | { op: 'deleteSheet'; sheet: number };
+
+export type ToHost =
+  | { type: 'ready' }
+  | { type: 'getRows'; sheet: number; from: number; to: number; reqId: number }
+  | { type: 'edit'; edit: EditRequest }
+  | { type: 'copyRange'; sheet: number; r1: number; c1: number; r2: number; c2: number }
+  | { type: 'find'; sheet: number; query: string; r: number; c: number; backwards: boolean; reqId: number };
+
+export type ToWebview =
+  | {
+      type: 'init';
+      fileName: string;
+      kind: FileKind;
+      sheets: SheetInfo[];
+      readOnly: boolean;
+      warnings: string[];
+      gridlines: boolean;
+    }
+  | { type: 'rows'; sheet: number; reqId: number; rows: RowData[] }
+  /** Model changed (edit/undo/redo/revert): drop cached rows and refetch. */
+  | { type: 'refresh'; sheets: SheetInfo[]; focus?: { sheet: number; r?: number; c?: number } }
+  | { type: 'found'; reqId: number; match: { r: number; c: number } | null; total: number }
+  | { type: 'error'; message: string };
