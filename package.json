@@ -1,15 +1,40 @@
 {
   "name": "excel-reader",
   "displayName": "Excel Reader",
-  "description": "View and edit Excel (.xlsx, .xlsm) and CSV/TSV files in a clean, theme-aware grid.",
+  "description": "View and edit Excel (.xlsx, .xlsm) and CSV/TSV files in a clean, theme-aware spreadsheet grid. Keeps formatting and macros when saving.",
   "version": "0.1.0",
-  "publisher": "excel-reader",
+  "publisher": "ZacharyBenjaminGohYuLiang",
   "license": "MIT",
+  "icon": "media/icon.png",
+  "repository": {
+    "type": "git",
+    "url": "https://github.com/YuLiangGoh/excel-reader.git"
+  },
+  "bugs": {
+    "url": "https://github.com/YuLiangGoh/excel-reader/issues"
+  },
+  "homepage": "https://github.com/YuLiangGoh/excel-reader#readme",
+  "galleryBanner": {
+    "color": "#0E7C66",
+    "theme": "dark"
+  },
+  "keywords": [
+    "excel",
+    "xlsx",
+    "xlsm",
+    "csv",
+    "tsv",
+    "spreadsheet",
+    "viewer",
+    "editor",
+    "table"
+  ],
   "engines": {
     "vscode": "^1.90.0"
   },
   "categories": [
     "Visualization",
+    "Data Science",
     "Other"
   ],
   "main": "./dist/extension.js",
@@ -97,10 +122,12 @@
     "watch": "node esbuild.mjs --watch",
     "typecheck": "tsc --noEmit",
     "test": "vitest run",
-    "package": "node esbuild.mjs --production && vsce package --no-dependencies",
+    "package": "vsce package",
     "dev": "node esbuild.mjs && esbuild dev/server.ts --bundle --platform=node --outfile=dev/out/server.js --log-level=error && node dev/out/server.js",
     "test:e2e": "node esbuild.mjs && esbuild test/e2e/runTest.ts test/e2e/suite.ts --bundle --platform=node --format=cjs --outdir=test/e2e/out --external:vscode --log-level=error && node test/e2e/out/runTest.js",
-    "start": "npm run build && code --new-window --extensionDevelopmentPath=\"$PWD\" --disable-extensions \"$PWD/test/fixtures\""
+    "start": "npm run build && code --new-window --extensionDevelopmentPath=\"$PWD\" --disable-extensions \"$PWD/test/fixtures\"",
+    "vscode:prepublish": "node esbuild.mjs --production",
+    "publish": "vsce publish"
   },
   "dependencies": {
     "exceljs": "^4.4.0",
@@ -113,6 +140,7 @@
     "@types/papaparse": "^5.5.2",
     "@types/vscode": "^1.90.0",
     "@vscode/test-electron": "^3.1.0",
+    "@vscode/vsce": "^4.1.1",
     "esbuild": "^0.28.2",
     "typescript": "^7.0.2",
     "vitest": "^5.1.0"
