@@ -79,11 +79,22 @@ export interface GridHost {
   onCommit(cells: CellInput[]): void;
   onEditTextChange(text: string | undefined): void;
   onContextMenu(e: MouseEvent, area: 'cell' | 'row' | 'col'): void;
+  /** Ctrl/Cmd + wheel or pinch: multiply the zoom by this factor. */
+  onZoomGesture(factor: number): void;
   /** A row/column resize finished. px = null resets to the default size. */
   onResize(axis: Axis2, indices: number[], px: number | null): void;
 }
 
 export type Axis2 = 'row' | 'col';
+
+/** View-only display settings for a sheet (never saved to the file). */
+export interface SheetView {
+  zoom: number;
+  frozenRows: number;
+  frozenCols: number;
+  hiddenRows: Set<number>;
+  hiddenCols: Set<number>;
+}
 
 interface Pane {
   from: number;
@@ -101,6 +112,7 @@ const MAX_COLS = 16_384;
 const EXTRA_ROWS = 100;
 const EXTRA_COLS = 10;
 const CELL_PAD = 8;
+const BASE_FONT_PX = 13;
 const DOUBLE_CLICK_MS = 500;
 
 const el = <K extends keyof HTMLElementTagNameMap>(tag: K, cls?: string) => {
@@ -139,7 +151,8 @@ export class Grid {
   private editing: { r: number; c: number; original: string; typed: boolean } | null = null;
   private frame = 0;
   private measureCtx = document.createElement('canvas').getContext('2d')!;
-  private baseFont = '13px sans-serif';
+  private fontFamily = 'sans-serif';
+  view: SheetView = { zoom: 1, frozenRows: 0, frozenCols: 0, hiddenRows: new Set(), hiddenCols: new Set() };
   private lastDown: { t: number; x: number; y: number; area: string } | null = null;
   /** Focusing this element (the formula bar) does not end an in-cell edit. */
   keepEditingOnBlurTo: HTMLElement | null = null;
@@ -167,6 +180,15 @@ export class Grid {
     this.editor.style.display = 'none';
 
     this.scroller.addEventListener('scroll', () => this.schedule());
+    this.scroller.addEventListener(
+      'wheel',
+      (e) => {
+        if (!e.ctrlKey && !e.metaKey) return;
+        e.preventDefault();
+        this.host.onZoomGesture(Math.exp(-e.deltaY * 0.01));
+      },
+      { passive: false },
+    );
     new ResizeObserver(() => this.schedule()).observe(this.scroller);
     this.scroller.addEventListener('keydown', (e) => this.onKey(e));
     this.viewport.addEventListener('mousedown', (e) => this.onMouseDown(e));
@@ -185,30 +207,65 @@ export class Grid {
   // -------------------------------------------------------------------------
   // Sheet setup
 
-  setSheet(info: SheetInfo, keepPosition: boolean) {
+  setSheet(info: SheetInfo, keepPosition: boolean, view?: SheetView) {
     const prevName = this.info?.name;
+    const prevZoom = this.view.zoom;
     this.info = info;
-    const rowCount = Math.min(MAX_ROWS, Math.max(info.rowCount + EXTRA_ROWS, 200));
-    const colCount = Math.min(MAX_COLS, Math.max(info.colCount + EXTRA_COLS, 26));
-    const widths = { ...info.colWidths, ...(this.localSizes.col.get(info.name) ?? {}) };
-    const heights = { ...info.rowHeights, ...(this.localSizes.row.get(info.name) ?? {}) };
-    this.rows = new Axis(rowCount, info.defaultRowHeight, heights);
-    this.cols = new Axis(colCount, info.defaultColWidth, widths);
-    this.headerW = Math.max(40, String(rowCount).length * 8 + 16);
+    if (view) this.view = view;
+    this.buildAxes();
     this.merges = info.merges;
     this.mergeAt.clear();
     for (const m of this.merges) {
       for (let r = m[0]; r <= m[2]; r++) for (let c = m[1]; c <= m[3]; c++) this.mergeAt.set(key(r, c), m);
     }
-    this.baseFont = getComputedStyle(this.scroller).font || this.baseFont;
+    this.fontFamily = getComputedStyle(this.scroller).fontFamily || this.fontFamily;
+    this.scroller.style.setProperty('--z', String(this.view.zoom));
+    this.scroller.classList.toggle('no-grid', !info.gridlines);
     if (!keepPosition || prevName === undefined) {
       this.scroller.scrollTop = 0;
       this.scroller.scrollLeft = 0;
       this.select(0, 0, 0, 0);
     } else {
+      if (prevName === info.name && prevZoom !== this.view.zoom) {
+        // Keep roughly the same content in view while zooming.
+        const k = this.view.zoom / prevZoom;
+        this.scroller.scrollTop *= k;
+        this.scroller.scrollLeft *= k;
+      }
       this.select(this.anchor.r, this.anchor.c, this.active.r, this.active.c);
     }
     this.schedule();
+  }
+
+  get frozenRows() {
+    return Math.min(this.view.frozenRows, this.rows.count);
+  }
+  get frozenCols() {
+    return Math.min(this.view.frozenCols, this.cols.count);
+  }
+
+  /** Build row/column axes from the sheet, local sizes, hidden lines and zoom. */
+  private buildAxes() {
+    const info = this.info;
+    const z = this.view.zoom;
+    const rowCount = Math.min(MAX_ROWS, Math.max(info.rowCount + EXTRA_ROWS, 200));
+    const colCount = Math.min(MAX_COLS, Math.max(info.colCount + EXTRA_COLS, 26));
+    const scaled = (base: Record<number, number>, local: Record<number, number> | undefined, hidden: Set<number>) => {
+      const out: Record<number, number> = {};
+      for (const [k, v] of Object.entries({ ...base, ...(local ?? {}) })) out[Number(k)] = Math.round(v * z);
+      for (const h of hidden) out[h] = 0;
+      return out;
+    };
+    this.rows = new Axis(rowCount, Math.round(info.defaultRowHeight * z), scaled(info.rowHeights, this.localSizes.row.get(info.name), this.view.hiddenRows));
+    this.cols = new Axis(colCount, Math.round(info.defaultColWidth * z), scaled(info.colWidths, this.localSizes.col.get(info.name), this.view.hiddenCols));
+    this.headerW = Math.max(40, String(rowCount).length * 8 + 16);
+  }
+
+  /** CSS font for measuring a cell's text at the current zoom. */
+  private fontFor(d: CellData | null | undefined): string {
+    const s = d?.s;
+    const px = (s?.size ? (s.size * 4) / 3 : BASE_FONT_PX) * this.view.zoom;
+    return `${s?.i ? 'italic ' : ''}${s?.b ? 'bold ' : ''}${px}px ${this.fontFamily}`;
   }
 
   schedule() {
@@ -225,8 +282,8 @@ export class Grid {
   private panes(): { x: Pane[]; y: Pane[] } {
     const vw = this.scroller.clientWidth;
     const vh = this.scroller.clientHeight;
-    const fc = Math.min(this.info.frozenCols, this.cols.count);
-    const fr = Math.min(this.info.frozenRows, this.rows.count);
+    const fc = this.frozenCols;
+    const fr = this.frozenRows;
     const FW = this.cols.offset(fc);
     const FH = this.rows.offset(fr);
     const make = (axis: Axis, from: number, to: number, pos: number, len: number, origin: number): Pane => {
@@ -318,6 +375,7 @@ export class Grid {
         place(d, this.cols.offset(c) - p.origin, 0, w, HEADER_H);
         d.textContent = colName(c);
         if (c >= this.sel.c1 && c <= this.sel.c2) d.classList.add('on');
+        if (c > 0 && this.cols.size(c - 1) === 0) d.classList.add('after-hidden');
         frag.append(d);
       }
     }
@@ -335,6 +393,7 @@ export class Grid {
         place(d, 0, this.rows.offset(r) - p.origin, this.headerW, h);
         d.textContent = String(r + 1);
         if (r >= this.sel.r1 && r <= this.sel.r2) d.classList.add('on');
+        if (r > 0 && this.rows.size(r - 1) === 0) d.classList.add('after-hidden');
         frag.append(d);
       }
     }
@@ -456,7 +515,7 @@ export class Grid {
         st.backgroundColor = s.bg;
         d.classList.add('filled');
       }
-      if (s.size) st.fontSize = `${Math.round((s.size * 4) / 3)}px`;
+      if (s.size) st.fontSize = `${Math.round(((s.size * 4) / 3) * this.view.zoom)}px`;
     }
     if (data.k === 'e') d.classList.add('err');
     return d;
@@ -465,8 +524,10 @@ export class Grid {
   /** Last column a left-aligned text cell can overflow into (Excel-style spill). */
   private spill(data: CellData, r: number, c: number, w: number, xp: Pane): number {
     if (data.k !== 's' || data.s?.wrap || (data.s?.align && data.s.align !== 'left') || !data.v) return c;
-    if (data.v.length * 4 < w - CELL_PAD) return c; // cheap early exit
-    this.measureCtx.font = `${data.s?.b ? 'bold ' : ''}${this.baseFont}`;
+    // Cheap early exit when the text surely fits (no glyph is wider than ~0.75em).
+    const fontPx = (data.s?.size ? (data.s.size * 4) / 3 : BASE_FONT_PX) * this.view.zoom;
+    if (data.v.length * fontPx * 0.75 < w - CELL_PAD) return c;
+    this.measureCtx.font = this.fontFor(data);
     const need = this.measureCtx.measureText(data.v).width + CELL_PAD;
     let total = w;
     let end = c;
@@ -579,8 +640,8 @@ export class Grid {
   }
 
   scrollIntoView(r: number, c: number) {
-    const fr = this.info.frozenRows;
-    const fc = this.info.frozenCols;
+    const fr = this.frozenRows;
+    const fc = this.frozenCols;
     const bodyH = this.scroller.clientHeight - HEADER_H - this.rows.offset(fr);
     const bodyW = this.scroller.clientWidth - this.headerW - this.cols.offset(fc);
     if (r >= fr) {
@@ -732,7 +793,7 @@ export class Grid {
     const onUp = () => {
       window.removeEventListener('mousemove', onMove);
       window.removeEventListener('mouseup', onUp);
-      if (size !== startSize) this.host.onResize(axis, this.resizeIndices(axis, i), size);
+      if (size !== startSize) this.host.onResize(axis, this.resizeIndices(axis, i), Math.round(size / this.view.zoom));
     };
     window.addEventListener('mousemove', onMove);
     window.addEventListener('mouseup', onUp);
@@ -746,7 +807,7 @@ export class Grid {
     for (const i of indices) {
       const v = px ?? (axis === 'col' ? this.info.defaultColWidth : this.info.defaultRowHeight);
       local[i] = v;
-      ax.setSize(i, v);
+      ax.setSize(i, Math.round(v * this.view.zoom));
     }
     store.set(this.info.name, local);
     this.schedule();
@@ -773,10 +834,11 @@ export class Grid {
     for (let r = Math.min(y[0].first, y[1].first); r <= y[1].last; r++) {
       const d = this.host.cell(r, c);
       if (!d?.v) continue;
-      this.measureCtx.font = `${d.s?.b ? 'bold ' : ''}${this.baseFont}`;
+      this.measureCtx.font = this.fontFor(d);
       max = Math.max(max, this.measureCtx.measureText(d.v).width + CELL_PAD + 4);
     }
-    return Math.min(600, Math.ceil(max));
+    // Stored unzoomed.
+    return Math.min(600, Math.ceil(max / this.view.zoom));
   }
 
   // -------------------------------------------------------------------------
@@ -974,12 +1036,12 @@ export class Grid {
   private autosizeEditor() {
     const minW = Number(this.editor.dataset.minW ?? 0);
     const minH = Number(this.editor.dataset.minH ?? 0);
-    this.measureCtx.font = this.baseFont;
+    this.measureCtx.font = this.fontFor(null);
     const lines = this.editor.value.split('\n');
     const widest = Math.max(...lines.map((l) => this.measureCtx.measureText(l).width));
     const maxW = this.scroller.clientWidth - this.editor.offsetLeft - 4;
     this.editor.style.width = `${Math.max(minW, Math.min(maxW, widest + 16))}px`;
-    this.editor.style.height = `${Math.max(minH, lines.length * 18 + 4)}px`;
+    this.editor.style.height = `${Math.max(minH, lines.length * 18 * this.view.zoom + 4)}px`;
   }
 }
 

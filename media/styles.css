@@ -105,19 +105,26 @@ html, body {
   white-space: nowrap;
 }
 .hcell.on { background: var(--head-on-bg); color: var(--head-on-fg); font-weight: 600; }
-.body { background: var(--bg); }
+.hcell.after-hidden { box-shadow: inset 3px 0 0 var(--muted); }
+.rowhead .hcell.after-hidden { box-shadow: inset 0 3px 0 var(--muted); }
+
+/* Sheet surface: follows the theme, or white like Excel in paper mode. */
+:root { --cell-bg: var(--bg); --cell-fg: var(--fg); --cell-grid: var(--grid); }
+body.paper { --cell-bg: #ffffff; --cell-fg: #000000; --cell-grid: #d4d4d4; }
+.body { background: var(--cell-bg); color: var(--cell-fg); }
 
 .c {
   position: absolute;
   display: flex; align-items: flex-end;
-  padding: 0 4px 2px;
-  border-right: 1px solid var(--grid);
-  border-bottom: 1px solid var(--grid);
+  padding: 0 calc(4px * var(--z, 1)) calc(2px * var(--z, 1));
+  border-right: 1px solid var(--cell-grid);
+  border-bottom: 1px solid var(--cell-grid);
   white-space: pre;
   overflow: hidden;
-  line-height: 16px;
+  font-size: calc(13px * var(--z, 1));
+  line-height: 1.25;
 }
-.no-gridlines .c { border-color: transparent; }
+.no-gridlines .c, .no-grid .c { border-color: transparent; }
 .c > span { overflow: hidden; text-overflow: clip; max-width: 100%; }
 .c.a-left { justify-content: flex-start; }
 .c.a-center { justify-content: center; text-align: center; }
@@ -128,10 +135,10 @@ html, body {
 .c.wrap { white-space: pre-wrap; word-break: break-word; }
 .c.wrap > span { overflow: hidden; }
 .c.spill { z-index: 1; overflow: visible; }
-.c.spill:not(.filled) { background: var(--bg); }
+.c.spill:not(.filled) { background: var(--cell-bg); }
 .c.spill > span { max-width: none; }
 .c.merged { z-index: 1; }
-.c.merged:not(.filled) { background: var(--bg); }
+.c.merged:not(.filled) { background: var(--cell-bg); }
 .c.pending { font-style: italic; color: var(--muted); }
 .c.err { color: var(--err); }
 
@@ -151,7 +158,7 @@ html, body {
   z-index: 2;
 }
 .sel.single { background: transparent; border: none; }
-.active {
+.grid-host .active {
   position: absolute;
   border: 2px solid var(--accent);
   pointer-events: none;
@@ -169,7 +176,8 @@ html, body {
   background: var(--input-bg);
   color: var(--input-fg);
   font: inherit;
-  line-height: 16px;
+  font-size: calc(13px * var(--z, 1));
+  line-height: 1.25;
   overflow: hidden;
   white-space: pre;
   box-shadow: 0 2px 8px var(--vscode-widget-shadow, rgba(0, 0, 0, 0.3));
@@ -334,3 +342,10 @@ html, body {
 .palette-clear:hover, .palette-more:hover { background: var(--vscode-toolbar-hoverBackground); }
 
 .hidden-picker { position: fixed; left: 0; top: 0; width: 1px; height: 1px; opacity: 0; pointer-events: none; }
+
+/* ------------------------------------------------------------- view tools */
+.text-tool { font: inherit; font-size: 12px; padding: 0 8px; white-space: nowrap; }
+.tool.pressed { color: var(--accent); background: color-mix(in srgb, var(--accent) 15%, transparent); }
+.zoom { display: flex; align-items: center; gap: 1px; padding: 0 8px; border-left: 1px solid var(--border); }
+.zoom .tool { height: 22px; min-width: 22px; font-size: 14px; color: var(--muted); }
+.zoom .zoom-label { min-width: 44px; font: inherit; font-size: 12px; }

@@ -1,0 +1,24 @@
+# Changelog
+
+## 0.2.0
+
+### Added
+- **Conditional formatting**: rules written as formulas or as "cell value is …" comparisons are evaluated, so Gantt bars, "today" markers and status colours show as in Excel. Supports `TODAY`, `AND`/`OR`/`IF`, date functions, comparisons, arithmetic, `SUM`/`MIN`/`MAX` and text search.
+- **Zoom**: opens at the zoom saved in the file. Change it with the − / + control in the bottom-right, Ctrl/Cmd + scroll, or a trackpad pinch.
+- **Freeze ▾ menu**: freeze the selected rows or columns, freeze above and left of a cell, freeze the top row or first column, or unfreeze. **Collapse/Expand Locked Rows and Columns** folds a large frozen area away. **Reset View** goes back to the file's own settings.
+- **Hide / unhide rows and columns** from the right-click menu, view only.
+- **Paper mode**: shows the sheet on white like Excel, whatever your colour theme (`excelReader.paperMode`).
+- Gridlines are hidden when the file hides them.
+
+### Fixed
+- Text in large fonts, such as titles, now overflows into empty neighbouring cells instead of being cut off.
+- Double-clicking a cell now opens it for editing reliably.
+- Highlighting a whole column no longer spreads to neighbouring columns that share a merged cell.
+- Fill colours on empty cells, whole rows and whole columns now display.
+- The Freeze and paper-mode buttons respond to clicks while they're switched on.
+
+None of the view controls change the file.
+
+## 0.1.0
+
+- First release: view and edit `.xlsx`, `.xlsm`, `.csv` and `.tsv` files in a theme-aware grid. Edit values and formulas, insert and delete rows and columns, manage sheets, set fill and text colours, and resize rows and columns. Includes undo/redo, save, revert and hot-exit backups. VBA macros in `.xlsm` files are kept when saving.

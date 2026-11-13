@@ -1,8 +1,8 @@
 import type { EditRequest, ToHost, ToWebview } from '../src/shared/messages';
 import type { CellInput, CellRange, FileKind, SheetInfo, StylePatch, WholeLines } from '../src/shared/types';
 import { RowCache } from './cache';
-import { Grid } from './grid';
-import { address, formatStat, parseAddress, parseTsv } from './util';
+import { Grid, type SheetView } from './grid';
+import { address, colName, formatStat, parseAddress, parseTsv } from './util';
 
 declare function acquireVsCodeApi(): {
   postMessage(msg: ToHost): void;
@@ -50,8 +50,10 @@ addressBox.title = 'Go to cell (e.g. B12)';
 formulaBar.spellcheck = false;
 addSheetBtn.title = 'Add sheet';
 const formatGroup = h('div', 'format-group');
-toolbar.append(addressBox, formatGroup, fx, formulaBar);
-footer.append(tabs, addSheetBtn, status);
+const viewGroup = h('div', 'format-group');
+const zoomBox = h('div', 'zoom');
+toolbar.append(addressBox, formatGroup, viewGroup, fx, formulaBar);
+footer.append(tabs, addSheetBtn, status, zoomBox);
 app.append(banner, toolbar, gridHost, footer);
 
 const cache = new RowCache(
@@ -76,6 +78,7 @@ const grid = new Grid(gridHost, {
     if (document.activeElement !== formulaBar) formulaBar.value = text ?? grid.activeText();
   },
   onContextMenu: (e, area) => showCellMenu(e, area),
+  onZoomGesture: (factor) => setZoom(currentView().zoom * factor),
   onResize: (axis, indices, px) => {
     // CSV can't store sizes: keep them in the view only.
     if (kind === 'csv' || readOnly) grid.setLocalSize(axis, indices, px);
@@ -97,13 +100,35 @@ function commitCells(cells: CellInput[]) {
 // ---------------------------------------------------------------------------
 // Sheets & tabs
 
+// View-only settings per sheet name (zoom, freeze, hidden lines). Never saved to the file.
+const views = new Map<string, SheetView>();
+
+function currentView(): SheetView {
+  const info = sheets[current];
+  let v = views.get(info.name);
+  if (!v) {
+    v = { zoom: info.zoom, frozenRows: info.frozenRows, frozenCols: info.frozenCols, hiddenRows: new Set(), hiddenCols: new Set() };
+    views.set(info.name, v);
+  }
+  return v;
+}
+
+/** Re-apply the current view (after a zoom/freeze/hide change). */
+function refreshView() {
+  grid.setSheet(sheets[current], true, currentView());
+  updateZoomBox();
+  updateViewButtons();
+}
+
 function showSheet(i: number, keepPosition = false) {
   current = Math.max(0, Math.min(sheets.length - 1, i));
   vscode.setState({ sheet: current });
   const info = sheets[current];
   if (!keepPosition) cache.reset(current, info.rowCount);
   else cache.invalidate(info.rowCount);
-  grid.setSheet(info, keepPosition);
+  grid.setSheet(info, keepPosition, currentView());
+  updateZoomBox();
+  updateViewButtons();
   renderTabs();
   updateToolbar();
   updateStatus();
@@ -482,7 +507,172 @@ function showCellMenu(e: MouseEvent, area: 'cell' | 'row' | 'col') {
       },
     );
   }
+  const v = currentView();
+  const hiddenInSel =
+    [...v.hiddenRows].some((r) => r >= r1 && r <= r2) || [...v.hiddenCols].some((c) => c >= c1 && c <= c2);
+  const anyHidden = v.hiddenRows.size + v.hiddenCols.size > 0;
+  items.push(SEP);
+  if (area !== 'col' && !allRows) items.push({ label: `Hide ${plural(nr, 'Row')}`, action: () => hideLines('row', r1, r2) });
+  if (area !== 'row' && !allCols) items.push({ label: `Hide ${plural(nc, 'Column')}`, action: () => hideLines('col', c1, c2) });
+  if (hiddenInSel) items.push({ label: 'Unhide', action: () => unhideLines(r1, c1, r2, c2) });
+  if (anyHidden) items.push({ label: 'Show All Hidden Rows & Columns', action: showAllHidden });
   showMenu(e.clientX, e.clientY, items);
+}
+
+// ---------------------------------------------------------------------------
+// View: hide/unhide, freeze, zoom, paper (view-only, never saved)
+
+function hideLines(axis: 'row' | 'col', a: number, b: number) {
+  const set = axis === 'row' ? currentView().hiddenRows : currentView().hiddenCols;
+  for (let i = a; i <= b; i++) set.add(i);
+  refreshView();
+}
+
+function unhideLines(r1: number, c1: number, r2: number, c2: number) {
+  const v = currentView();
+  for (const r of [...v.hiddenRows]) if (r >= r1 && r <= r2) v.hiddenRows.delete(r);
+  for (const c of [...v.hiddenCols]) if (c >= c1 && c <= c2) v.hiddenCols.delete(c);
+  refreshView();
+}
+
+function showAllHidden() {
+  const v = currentView();
+  v.hiddenRows.clear();
+  v.hiddenCols.clear();
+  refreshView();
+}
+
+const range = (a: number, b: number) => Array.from({ length: Math.max(0, b - a + 1) }, (_, k) => a + k);
+
+function freeze(rows: number, cols: number) {
+  const v = currentView();
+  v.frozenRows = rows;
+  v.frozenCols = cols;
+  refreshView();
+}
+
+/** Collapse/expand the locked rows above the last frozen row (titles etc.). */
+function toggleLockedRows() {
+  const v = currentView();
+  const lines = range(0, v.frozenRows - 2);
+  const collapsed = lines.length > 0 && lines.every((r) => v.hiddenRows.has(r));
+  for (const r of lines) collapsed ? v.hiddenRows.delete(r) : v.hiddenRows.add(r);
+  refreshView();
+}
+
+/** Collapse/expand locked columns: keep the widest one (usually the name/task column). */
+function toggleLockedCols() {
+  const v = currentView();
+  const info = sheets[current];
+  const cols = range(0, v.frozenCols - 1);
+  const width = (c: number) => info.colWidths[c] ?? info.defaultColWidth;
+  const keep = cols.reduce((best, c) => (width(c) > width(best) ? c : best), cols[0] ?? 0);
+  const lines = cols.filter((c) => c !== keep);
+  const collapsed = lines.length > 0 && lines.every((c) => v.hiddenCols.has(c));
+  for (const c of lines) collapsed ? v.hiddenCols.delete(c) : v.hiddenCols.add(c);
+  refreshView();
+}
+
+function resetView() {
+  views.delete(sheets[current].name);
+  refreshView();
+}
+
+const freezeBtn = h('button', 'tool text-tool', 'Freeze ▾');
+freezeBtn.title = 'Freeze panes, and collapse or expand the locked area (view only, not saved)';
+freezeBtn.addEventListener('mousedown', (e) => e.preventDefault());
+freezeBtn.addEventListener('click', () => {
+  const v = currentView();
+  const info = sheets[current];
+  const { r, c } = grid.active;
+  const lockedRows = range(0, v.frozenRows - 2);
+  const rowsCollapsed = lockedRows.length > 0 && lockedRows.every((x) => v.hiddenRows.has(x));
+  const colsCollapsed = v.frozenCols > 1 && range(0, v.frozenCols - 1).filter((x) => v.hiddenCols.has(x)).length === v.frozenCols - 1;
+  const label = (rows: number, cols: number) =>
+    [rows && `${rows} row${rows > 1 ? 's' : ''}`, cols && `${cols} column${cols > 1 ? 's' : ''}`].filter(Boolean).join(', ') || 'nothing';
+  const b = freezeBtn.getBoundingClientRect();
+  // Follow the selection: whole rows → freeze those rows, whole columns → those columns.
+  const sel = grid.sel;
+  const wholeRows = sel.c1 === 0 && sel.c2 >= grid.cols.count - 1 && !(sel.r1 === 0 && sel.r2 >= grid.rows.count - 1);
+  const wholeCols = sel.r1 === 0 && sel.r2 >= grid.rows.count - 1 && !(sel.c1 === 0 && sel.c2 >= grid.cols.count - 1);
+  const first: MenuItem = wholeRows
+    ? { label: `Freeze Rows 1–${sel.r2 + 1}`, action: () => freeze(sel.r2 + 1, v.frozenCols) }
+    : wholeCols
+      ? { label: `Freeze Columns A–${colName(sel.c2)}`, action: () => freeze(v.frozenRows, sel.c2 + 1) }
+      : { label: `Freeze Above & Left of ${address(r, c)}`, action: () => freeze(r, c), disabled: r === 0 && c === 0 };
+  const items: MenuItem[] = [
+    first,
+    { label: 'Freeze Top Row', action: () => freeze(1, 0) },
+    { label: 'Freeze First Column', action: () => freeze(0, 1) },
+    { label: 'Unfreeze', action: () => freeze(0, 0), disabled: !v.frozenRows && !v.frozenCols },
+    SEP,
+    {
+      label: rowsCollapsed ? `Expand Locked Rows (1–${v.frozenRows - 1})` : `Collapse Locked Rows (1–${v.frozenRows - 1})`,
+      action: toggleLockedRows,
+      disabled: v.frozenRows < 2,
+    },
+    {
+      label: colsCollapsed ? 'Expand Locked Columns' : 'Collapse Locked Columns',
+      action: toggleLockedCols,
+      disabled: v.frozenCols < 2,
+    },
+    SEP,
+    { label: `Reset View (file: ${label(info.frozenRows, info.frozenCols)} frozen, ${Math.round(info.zoom * 100)}%)`, action: resetView },
+  ];
+  showMenu(b.left, b.bottom + 2, items);
+});
+
+const paperBtn = h('button', 'tool');
+paperBtn.innerHTML = `<svg viewBox="0 0 16 16" aria-hidden="true"><path fill="currentColor" d="M4 1h5.6L13 4.4V15H4V1zm1 1v12h7V5H9V2H5zm5 .4V4h1.6L10 2.4zM6 7h5v1H6V7zm0 2h5v1H6V9zm0 2h4v1H6v-1z"/></svg>`;
+let paper = false;
+paperBtn.addEventListener('click', () => {
+  setPaper(!paper);
+  post({ type: 'setPaper', on: paper });
+  grid.focus();
+});
+viewGroup.append(freezeBtn, paperBtn);
+
+function setPaper(on: boolean) {
+  paper = on;
+  document.body.classList.toggle('paper', on);
+  paperBtn.classList.toggle('pressed', on);
+  paperBtn.title = on ? 'Paper mode on: sheet shown on white like Excel (click to follow the theme)' : 'Paper mode: show the sheet on white like Excel';
+}
+
+function updateViewButtons() {
+  const v = currentView();
+  freezeBtn.classList.toggle('pressed', v.frozenRows > 0 || v.frozenCols > 0);
+}
+
+// Zoom: footer control, Ctrl/Cmd + mouse wheel or trackpad pinch.
+const ZOOM_STEPS = [0.25, 0.33, 0.5, 0.6, 0.7, 0.75, 0.8, 0.9, 1, 1.1, 1.25, 1.5, 1.75, 2, 2.5, 3, 4];
+const zoomOut = h('button', 'tool', '−');
+const zoomLabel = h('button', 'tool zoom-label', '100%');
+const zoomIn = h('button', 'tool', '+');
+zoomOut.title = 'Zoom out';
+zoomIn.title = 'Zoom in (or Ctrl/Cmd + scroll, or pinch)';
+zoomLabel.title = 'Reset to 100%';
+zoomBox.append(zoomOut, zoomLabel, zoomIn);
+for (const b of [zoomOut, zoomLabel, zoomIn]) b.addEventListener('mousedown', (e) => e.preventDefault());
+const stepZoom = (dir: 1 | -1) => {
+  const z = currentView().zoom;
+  const next = dir > 0 ? ZOOM_STEPS.find((s) => s > z + 0.001) : [...ZOOM_STEPS].reverse().find((s) => s < z - 0.001);
+  setZoom(next ?? z);
+};
+zoomOut.addEventListener('click', () => stepZoom(-1));
+zoomIn.addEventListener('click', () => stepZoom(1));
+zoomLabel.addEventListener('click', () => setZoom(1));
+
+function setZoom(z: number) {
+  const v = currentView();
+  const next = Math.round(Math.min(4, Math.max(0.25, z)) * 100) / 100;
+  if (next === v.zoom) return;
+  v.zoom = next;
+  refreshView();
+}
+
+function updateZoomBox() {
+  zoomLabel.textContent = `${Math.round(currentView().zoom * 100)}%`;
 }
 
 function showSheetMenu(e: MouseEvent, tab: HTMLElement, i: number) {
@@ -636,6 +826,7 @@ window.addEventListener('message', (event: MessageEvent<ToWebview>) => {
       kind = msg.kind;
       readOnly = msg.readOnly;
       document.body.classList.toggle('no-gridlines', !msg.gridlines);
+      setPaper(msg.paper);
       const warnings = [...msg.warnings];
       if (readOnly) warnings.unshift('This file is read-only.');
       showBanner(warnings);
@@ -648,6 +839,10 @@ window.addEventListener('message', (event: MessageEvent<ToWebview>) => {
     }
     case 'rows':
       cache.onRows(msg.sheet, msg.reqId, msg.rows);
+      break;
+    case 'settings':
+      document.body.classList.toggle('no-gridlines', !msg.gridlines);
+      setPaper(msg.paper);
       break;
     case 'refresh': {
       const prevName = sheets[current]?.name;

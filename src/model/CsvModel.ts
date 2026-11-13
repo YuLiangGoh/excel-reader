@@ -64,6 +64,8 @@ export class CsvModel implements SheetModel {
         hasFormulas: false,
         colStyles: {},
         rowStyles: {},
+        zoom: 1,
+        gridlines: true,
       },
     ];
   }

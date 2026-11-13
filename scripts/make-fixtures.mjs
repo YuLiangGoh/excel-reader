@@ -57,6 +57,137 @@ async function styled() {
   return Buffer.from(await wb.xlsx.writeBuffer());
 }
 
+// Gantt-style project timeline (synthetic data) mirroring real-world planning sheets:
+// big frozen header block, 70% zoom, no gridlines, bars drawn by conditional formatting.
+async function timeline() {
+  const wb = new ExcelJS.Workbook();
+  const ws = wb.addWorksheet('Timeline', {
+    views: [{ state: 'frozen', xSplit: 7, ySplit: 6, zoomScale: 70, zoomScaleNormal: 70, showGridLines: false }],
+  });
+  const DAYS = 90;
+  const FIRST_DAY_COL = 9; // column I
+  const start = new Date(Date.UTC(2026, 10, 2)); // Mon 2 Nov 2026
+  const day = (n) => new Date(start.getTime() + n * 86400000);
+  ws.columns = [
+    { width: 4 }, { width: 5 }, { width: 50 }, { width: 16 }, { width: 9 }, { width: 9 }, { width: 7 }, { width: 3 },
+    ...Array.from({ length: DAYS }, () => ({ width: 3.5 })),
+  ];
+  const white = { type: 'pattern', pattern: 'solid', fgColor: { argb: 'FFFFFFFF' } };
+  const lastCol = FIRST_DAY_COL + DAYS - 1;
+
+  ws.getCell('C1').value = 'Project: Warehouse App Rollout';
+  ws.getCell('C1').font = { size: 26, bold: true, color: { argb: 'FF595959' } };
+  ws.getRow(1).height = 45;
+  ws.getCell('C3').value = 'Project Start:';
+  ws.getCell('D3').value = start;
+  ws.getCell('D3').numFmt = 'ddd, m/d/yyyy';
+  ws.getCell('C4').value = 'Display After #Week:';
+  ws.getCell('D4').value = 1;
+  // Helper notes, white on white in Excel.
+  for (const [ref, text] of [['A3', 'Enter start date in cell D3.'], ['A6', 'Timeline begins in cell I7.']]) {
+    ws.getCell(ref).value = text;
+    ws.getCell(ref).font = { color: { argb: 'FFFFFFFF' }, size: 8 };
+  }
+  // Week labels (row 3), week numbers (row 4), dates (row 5), weekday letters (row 6).
+  const headFill = { type: 'pattern', pattern: 'solid', fgColor: { argb: 'FFDDEBF7' } };
+  for (let i = 0; i < DAYS; i++) {
+    const col = FIRST_DAY_COL + i;
+    const d = day(i);
+    if (i % 7 === 0) {
+      ws.getCell(3, col).value = d;
+      ws.getCell(3, col).numFmt = 'mmm d, yyyy';
+      ws.getCell(4, col).value = 45 + i / 7;
+      ws.mergeCells(3, col, 3, Math.min(col + 6, lastCol));
+      ws.mergeCells(4, col, 4, Math.min(col + 6, lastCol));
+    }
+    for (const r of [3, 4]) ws.getCell(r, col).fill = headFill;
+    const c5 = ws.getCell(5, col);
+    c5.value = i === 0 ? { formula: 'D3', result: d } : { formula: `${colName(col - 1)}5+1`, result: d };
+    c5.numFmt = 'd';
+    c5.alignment = { horizontal: 'center' };
+    const c6 = ws.getCell(6, col);
+    c6.value = 'SMTWTFS'[d.getUTCDay()];
+    c6.alignment = { horizontal: 'center' };
+  }
+  const header = ['', 'S/N', 'TASK', 'PIC', 'START', 'END', 'DAYS'];
+  header.forEach((h, i) => (ws.getCell(6, i + 1).value = h || null));
+  for (let c = 2; c <= lastCol; c++) {
+    const cell = ws.getCell(6, c);
+    cell.fill = { type: 'pattern', pattern: 'solid', fgColor: { argb: 'FF44546A' } };
+    cell.font = { bold: true, color: { argb: 'FFFFFFFF' } };
+    cell.alignment = { horizontal: 'center', vertical: 'middle' };
+  }
+  ws.getRow(6).height = 30;
+
+  const tasks = [
+    [1, 'Project Kickoff', 'Team', 0, 0],
+    [null, 'Requirements Workshop', 'Alex Tan', 1, 4],
+    [2, 'Development', null, null, null],
+    [null, 'Inventory Module', 'Priya Nair', 7, 18],
+    [null, 'Barcode Scanning', 'Priya Nair', 14, 25],
+    [null, 'Reporting Dashboard', 'Marco Lim', 21, 34],
+    [null, 'User Roles & Permissions', 'Marco Lim', 11, 16],
+    [3, 'Testing', null, null, null],
+    [null, 'System Integration Test', 'QA Team', 35, 44],
+    [null, 'User Acceptance Test', 'Client', 45, 55],
+    [4, 'Go-Live', 'Team', 60, 62],
+  ];
+  tasks.forEach(([sn, name, pic, s, e], i) => {
+    const r = 7 + i;
+    const row = ws.getRow(r);
+    row.height = 24;
+    ws.getCell(r, 2).value = sn;
+    ws.getCell(r, 3).value = name;
+    ws.getCell(r, 4).value = pic;
+    if (s !== null) {
+      ws.getCell(r, 5).value = day(s);
+      ws.getCell(r, 6).value = day(e);
+      ws.getCell(r, 7).value = { formula: `NETWORKDAYS(E${r},F${r})`, result: e - s + 1 };
+      for (const c of [5, 6]) ws.getCell(r, c).numFmt = 'd-mmm';
+    } else {
+      for (let c = 3; c <= 7; c++) ws.getCell(r, c).fill = { type: 'pattern', pattern: 'solid', fgColor: { argb: 'FFFCE4D6' } };
+    }
+    for (const c of [2, 6]) if (s !== null || c === 2) ws.getCell(r, c).fill = white; // white columns, like the real sheet
+    for (const c of [2, 4, 5, 6, 7]) ws.getCell(r, c).alignment = { horizontal: 'center' };
+  });
+  const lastTask = 6 + tasks.length;
+  // Weekends: static white fill down the timeline.
+  for (let i = 0; i < DAYS; i++) {
+    if ([0, 6].includes(day(i).getUTCDay())) for (let r = 7; r <= lastTask; r++) ws.getCell(r, FIRST_DAY_COL + i).fill = white;
+  }
+  const area = `I7:${colName(lastCol)}${lastTask}`;
+  ws.addConditionalFormatting({
+    ref: area,
+    rules: [
+      { type: 'expression', priority: 1, formulae: ['AND(TODAY()>=I$5,TODAY()<I$5+1)'], style: { fill: { type: 'pattern', pattern: 'solid', bgColor: { argb: 'FFFFC7CE' } } } },
+      { type: 'expression', priority: 2, formulae: ['AND($E7<=I$5,$F7>=I$5,$D7="Client")'], style: { fill: { type: 'pattern', pattern: 'solid', bgColor: { argb: 'FFED7D31' } } } },
+      { type: 'expression', priority: 3, formulae: ['AND($E7<=I$5,$F7>=I$5)'], style: { fill: { type: 'pattern', pattern: 'solid', bgColor: { argb: 'FF4472C4' } } } },
+    ],
+  });
+  ws.addConditionalFormatting({
+    ref: `I5:${colName(lastCol)}6`,
+    rules: [{ type: 'expression', priority: 4, formulae: ['I$5=TODAY()'], style: { font: { bold: true, color: { argb: 'FFC00000' } } } }],
+  });
+  ws.autoFilter = `D6:G${lastTask}`;
+
+  const ws2 = wb.addWorksheet('Holidays');
+  ws2.addRow(['Date', 'Holiday']);
+  ws2.addRow([new Date(Date.UTC(2026, 11, 25)), 'Christmas Day']);
+  return Buffer.from(await wb.xlsx.writeBuffer());
+}
+
+function colName(c) {
+  let s = '';
+  while (c > 0) {
+    const m = (c - 1) % 26;
+    s = String.fromCharCode(65 + m) + s;
+    c = Math.floor((c - 1) / 26);
+  }
+  return s;
+}
+
+writeFileSync(new URL('timeline.xlsx', dir), await timeline());
+
 const styledBuf = await styled();
 writeFileSync(new URL('styled.xlsx', dir), styledBuf);
 

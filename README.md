@@ -16,6 +16,8 @@ To see the raw text of a CSV/TSV, use the **Open as Text** button in the editor 
 
 ## Viewing
 - Sheet tabs (Ctrl/Cmd+PageUp/PageDown switches sheets), frozen panes, merged cells, column widths, row heights, and hidden rows and columns
+- Conditional formatting: rules written as formulas or as "cell value is …" comparisons, so Gantt bars, "today" markers and status colours show as in Excel. Colour scales, data bars and icon sets aren't shown yet
+- Opens at the zoom saved in the file, and hides gridlines when the file does
 - Bold, italic, underline, font and fill colours, alignment and wrapping
 - Excel number formats: currency, percentages, dates, thousands separators
 - Text overflows into empty neighbouring cells, as in Excel
@@ -23,6 +25,18 @@ To see the raw text of a CSV/TSV, use the **Open as Text** button in the editor 
 - Address box: type `B12` or `A1:C20` and press Enter to jump there
 - Find (Ctrl/Cmd+F) searches displayed values and formulas
 - Status bar shows Count, Sum and Average for the selection
+
+## View controls
+These change only what you see; the file is never modified.
+
+| Control | What it does |
+|---|---|
+| **Zoom** (bottom right) | **−** / **+** to zoom out or in, click the percentage to reset to 100%. Ctrl/Cmd + scroll or a trackpad pinch also zooms |
+| **Freeze ▾** (toolbar) | Freeze above and left of the selected cell, freeze the top row or first column, or unfreeze |
+| **Freeze ▾ → Collapse Locked Rows / Columns** | Folds a large locked area away. It keeps the last locked row (the header row) and the widest locked column (usually the name column). Click again to expand |
+| **Freeze ▾ → Reset View** | Back to the file's own freeze and zoom |
+| Right-click → **Hide Rows / Hide Columns** | Hide lines from view. A marker on the header shows where lines are hidden; select across it and choose **Unhide**, or **Show All Hidden Rows & Columns** |
+| **Page button** (toolbar) | Paper mode: shows the sheet on white like Excel, whatever your colour theme. Useful for files with white fills or white text. Saved as the `excelReader.paperMode` setting |
 
 ## Editing
 | Action | How |
@@ -42,7 +56,7 @@ To see the raw text of a CSV/TSV, use the **Open as Text** button in the editor 
 | Save | Ctrl/Cmd+S (Save As and Revert also work) |
 
 ## Limitations
-- **No formula engine.** Cached results from Excel are shown. Edited formulas are calculated when the file is next opened in Excel; the file is saved with "recalculate on open" set.
+- **No full formula engine.** Cell values show the results Excel last calculated. A small evaluator runs only the conditional-formatting rules, and supports common functions such as `TODAY`, `AND`/`OR`/`IF`, date functions, `SUM`/`MIN`/`MAX` and text search. Edited formulas are calculated when the file is next opened in Excel; the file is saved with "recalculate on open" set.
 - **Moving rows and columns does not rewrite formula references** that point across the change. Merged cells and column widths do move with the data.
 - **Content Excel Reader cannot preserve:** charts, pivot tables, slicers, timelines, threaded comments, form controls and external links are removed on save. A banner warns you when a workbook contains any of these.
 - CSV/TSV can't store colours or sizes: the colour buttons are disabled, and row/column resizing only changes the view.
@@ -52,6 +66,7 @@ To see the raw text of a CSV/TSV, use the **Open as Text** button in the editor 
 ## Settings
 - `excelReader.maxFileSizeMB` (default 50): asks before opening larger files.
 - `excelReader.showGridlines` (default true)
+- `excelReader.paperMode` (default false): show sheets on white like Excel
 
 ## Development
 ```sh

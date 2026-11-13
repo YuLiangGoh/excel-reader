@@ -52,6 +52,10 @@ export interface SheetInfo {
   frozenCols: number;
   merges: Merge[];
   hasFormulas: boolean;
+  /** Zoom saved in the file (1 = 100%). */
+  zoom: number;
+  /** False when the file hides gridlines. */
+  gridlines: boolean;
   /** Whole-column / whole-row formatting, shown on empty cells. Sparse. */
   colStyles: Record<number, CellStyle>;
   rowStyles: Record<number, CellStyle>;

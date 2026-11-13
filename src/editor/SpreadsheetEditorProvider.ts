@@ -4,6 +4,11 @@ import type { EditRequest, ToHost, ToWebview } from '../shared/messages';
 import { SpreadsheetDocument } from './SpreadsheetDocument';
 
 const MAX_ROWS_PER_REQUEST = 2000;
+
+function displaySettings() {
+  const cfg = vscode.workspace.getConfiguration('excelReader');
+  return { gridlines: cfg.get('showGridlines', true), paper: cfg.get('paperMode', false) };
+}
 const MAX_COPY_CELLS = 1_000_000;
 
 export class SpreadsheetEditorProvider implements vscode.CustomEditorProvider<SpreadsheetDocument> {
@@ -76,14 +81,14 @@ export class SpreadsheetEditorProvider implements vscode.CustomEditorProvider<Sp
         sheets: document.model.sheets(),
         readOnly,
         warnings: document.model.warnings,
-        gridlines: vscode.workspace.getConfiguration('excelReader').get('showGridlines', true),
+        ...displaySettings(),
       });
 
     const disposables: vscode.Disposable[] = [
       document.onDidChangeModel((change) => post({ type: 'refresh', sheets: document.model.sheets(), ...change })),
       webview.onDidReceiveMessage((msg: ToHost) => this.onMessage(document, msg, post, sendInit)),
       vscode.workspace.onDidChangeConfiguration((e) => {
-        if (e.affectsConfiguration('excelReader.showGridlines')) sendInit();
+        if (e.affectsConfiguration('excelReader')) post({ type: 'settings', ...displaySettings() });
       }),
     ];
     panel.onDidDispose(() => disposables.forEach((d) => d.dispose()));
@@ -99,6 +104,11 @@ export class SpreadsheetEditorProvider implements vscode.CustomEditorProvider<Sp
       switch (msg.type) {
         case 'ready':
           sendInit();
+          break;
+        case 'setPaper':
+          await vscode.workspace
+            .getConfiguration('excelReader')
+            .update('paperMode', msg.on, vscode.ConfigurationTarget.Global);
           break;
         case 'getRows': {
           const to = Math.min(msg.to, msg.from + MAX_ROWS_PER_REQUEST);

@@ -17,6 +17,7 @@ export type ToHost =
   | { type: 'getRows'; sheet: number; from: number; to: number; reqId: number }
   | { type: 'edit'; edit: EditRequest }
   | { type: 'copyRange'; sheet: number; r1: number; c1: number; r2: number; c2: number }
+  | { type: 'setPaper'; on: boolean }
   | { type: 'find'; sheet: number; query: string; r: number; c: number; backwards: boolean; reqId: number };
 
 export type ToWebview =
@@ -28,7 +29,9 @@ export type ToWebview =
       readOnly: boolean;
       warnings: string[];
       gridlines: boolean;
+      paper: boolean;
     }
+  | { type: 'settings'; gridlines: boolean; paper: boolean }
   | { type: 'rows'; sheet: number; reqId: number; rows: RowData[] }
   /** Model changed (edit/undo/redo/revert): drop cached rows and refetch. */
   | { type: 'refresh'; sheets: SheetInfo[]; focus?: { sheet: number; r?: number; c?: number } }

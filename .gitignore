@@ -5,3 +5,10 @@ dist/
 test/fixtures/big.csv
 dev/out/
 test/e2e/out/
+
+# Real spreadsheets dropped in the project root are never committed
+/*.xlsx
+/*.xlsm
+/*.xls
+/*.csv
+/*.tsv

@@ -29,7 +29,7 @@ async function handle(file: string, msg: ToHost | { type: 'undo' | 'redo' }): Pr
   try {
     switch (msg.type) {
       case 'ready':
-        return [{ type: 'init', fileName: file, kind: file.endsWith('.xlsm') ? 'xlsm' : /\.(csv|tsv)$/.test(file) ? 'csv' : 'xlsx', sheets: m.sheets(), readOnly: false, warnings: m.warnings, gridlines: true }];
+        return [{ type: 'init', fileName: file, kind: file.endsWith('.xlsm') ? 'xlsm' : /\.(csv|tsv)$/.test(file) ? 'csv' : 'xlsx', sheets: m.sheets(), readOnly: false, warnings: m.warnings, gridlines: true, paper: false }];
       case 'getRows':
         return [{ type: 'rows', sheet: msg.sheet, reqId: msg.reqId, rows: m.getRows(msg.sheet, msg.from, Math.min(msg.to, msg.from + 2000)) }];
       case 'find': {
@@ -44,6 +44,8 @@ async function handle(file: string, msg: ToHost | { type: 'undo' | 'redo' }): Pr
       }
       case 'copyRange':
         return [];
+      case 'setPaper':
+        return [{ type: 'settings', gridlines: true, paper: msg.on }];
       case 'undo': { const u = d.undo.pop(); if (u) { u.undo(); d.redo.push(u); } return [refresh()]; }
       case 'redo': { const u = d.redo.pop(); if (u) { u.redo(); d.undo.push(u); } return [refresh()]; }
       case 'edit': {

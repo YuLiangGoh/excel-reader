@@ -193,6 +193,25 @@ describe('XlsxModel formatting', () => {
   });
 });
 
+describe('conditional formatting', () => {
+  it('draws Gantt bars from expression rules, honouring priority', async () => {
+    const m = await XlsxModel.load(fixture('timeline.xlsx'), false);
+    const info = m.sheets()[0];
+    expect(info).toMatchObject({ frozenRows: 6, frozenCols: 7, zoom: 0.7, gridlines: false });
+    const rows = m.getRows(0, 0, 17);
+    const I = 8; // column I = day 0 (Mon 2 Nov 2026)
+    const bar = (r: number, day: number) => rows[r].cells[I + day]?.s?.bg;
+    // "Requirements Workshop" (row 8): days 1..4
+    expect(bar(7, 0)).not.toBe('#4472C4');
+    expect([1, 2, 3, 4].map((d) => bar(7, d))).toEqual(Array(4).fill('#4472C4'));
+    expect(bar(7, 5)).not.toBe('#4472C4');
+    // "User Acceptance Test" (row 16, PIC = Client): orange rule has higher priority than blue
+    expect(bar(15, 45)).toBe('#ED7D31');
+    // Bars on empty cells still render, with dark text
+    expect(rows[7].cells[I + 2]).toMatchObject({ v: '', s: { bg: '#4472C4', color: '#000000' } });
+  });
+});
+
 describe('xlsm macros', () => {
   it('preserves vbaProject.bin and codeNames across edits and renames', async () => {
     const src = fixture('macros.xlsm');

@@ -4,6 +4,7 @@ import type { CellData, CellInput, CellRange, CellStyle, Merge, ResizeAxis, RowD
 import { colName, type SheetModel, snapshotUndo, type Undoable, UserError } from './SheetModel';
 import {
   charWidthToPx,
+  dateToSerial,
   dateToInput,
   formatDate,
   formatNumber,
@@ -13,11 +14,14 @@ import {
   toCellStyle,
 } from './format';
 import { injectMacros, readMacroParts, type MacroParts } from './xlsmMacros';
+import { ConditionalFormats, type XCondFormat } from './conditional';
+import { FormulaError, type Scalar } from './formula';
 
 const DEFAULT_COL_PX = 64;
 const DEFAULT_ROW_PX = 20;
 const MAX_STYLE_CELLS = 500_000;
 const MAX_STYLE_LINES = 20_000;
+const MAX_COLS = 16_384;
 
 /** Parts ExcelJS cannot round-trip; their presence triggers a warning banner. */
 const LOSSY_PARTS: [RegExp, string][] = [
@@ -44,6 +48,8 @@ type Rect = { top: number; left: number; bottom: number; right: number };
 
 export class XlsxModel implements SheetModel {
   readonly warnings: string[] = [];
+  /** Compiled conditional formatting, keyed by the sheet's rule list. */
+  private readonly cfCache = new WeakMap<object, ConditionalFormats>();
   /** VBA codeName per worksheet, so renamed sheets keep their module. */
   private readonly codeNames = new Map<ExcelJS.Worksheet, string>();
 
@@ -124,7 +130,9 @@ export class XlsxModel implements SheetModel {
           });
         }
       });
-      const view = ws.views?.[0] as { state?: string; xSplit?: number; ySplit?: number } | undefined;
+      const view = ws.views?.[0] as
+        | { state?: string; xSplit?: number; ySplit?: number; zoomScale?: number; showGridLines?: boolean }
+        | undefined;
       const frozen = view?.state === 'frozen';
       return {
         name: ws.name,
@@ -140,6 +148,8 @@ export class XlsxModel implements SheetModel {
         hasFormulas,
         colStyles,
         rowStyles,
+        zoom: Math.min(4, Math.max(0.1, (view?.zoomScale ?? 100) / 100)),
+        gridlines: view?.showGridLines !== false,
       };
     });
   }
@@ -158,10 +168,33 @@ export class XlsxModel implements SheetModel {
         const d = cellData(cell);
         if (d) cells[i] = d;
       });
+      this.applyConditional(ws, r, cells);
       for (let i = 0; i < cells.length; i++) if (cells[i] === undefined) cells[i] = null;
       out.push({ r, cells });
     }
     return out;
+  }
+
+  private conditional(ws: AnyWs): ConditionalFormats | null {
+    const list = (ws as unknown as { conditionalFormattings?: XCondFormat[] }).conditionalFormattings;
+    if (!list?.length) return null;
+    let cf = this.cfCache.get(list);
+    if (!cf) this.cfCache.set(list, (cf = new ConditionalFormats(list)));
+    return cf;
+  }
+
+  /** Overlay conditional-formatting results onto a row's cells. */
+  private applyConditional(ws: AnyWs, r: number, cells: (CellData | null)[]) {
+    const cf = this.conditional(ws);
+    if (!cf?.size) return;
+    const get = (rr: number, cc: number): Scalar => scalarOf(ws.findRow(rr + 1)?.findCell(cc + 1));
+    for (const [c, st] of cf.rowStyles(r, 0, MAX_COLS - 1, get)) {
+      const cell = cells[c] ?? { v: '', k: 's' as const };
+      const merged = { ...cell.s, ...st };
+      // A conditional fill without a font colour keeps text dark, as on paper.
+      if (st.bg && !st.color && !cell.s?.bg) merged.color = '#000000';
+      cells[c] = { ...cell, s: merged };
+    }
   }
 
   getText(sheet: number, r: number, c: number): string {
@@ -452,6 +485,23 @@ function normalizeSharedFormulas(ws: ExcelJS.Worksheet) {
     }),
   );
   for (const [cell, value] of pending) cell.value = value;
+}
+
+/** A cell's value as a formula scalar (dates → serial numbers). */
+function scalarOf(cell: ExcelJS.Cell | undefined): Scalar {
+  if (!cell) return null;
+  let v: unknown = cell.value;
+  if (v && typeof v === 'object' && 'formula' in v) v = (v as ExcelJS.CellFormulaValue).result;
+  if (v && typeof v === 'object' && 'sharedFormula' in v) v = (v as { result?: unknown }).result;
+  if (v == null) return null;
+  if (typeof v === 'number' || typeof v === 'boolean' || typeof v === 'string') return v;
+  if (v instanceof Date) return dateToSerial(v);
+  if (typeof v === 'object') {
+    if ('error' in v) return new FormulaError(String((v as ExcelJS.CellErrorValue).error));
+    if ('richText' in v) return richTextToString(v);
+    if ('hyperlink' in v) return richTextToString((v as ExcelJS.CellHyperlinkValue).text);
+  }
+  return String(v);
 }
 
 function richTextToString(v: unknown): string {
