@@ -1,6 +1,7 @@
 import type { CellStyle } from '../shared/types';
+import { DEFAULT_THEME } from './format';
 import { evaluate, FormulaError, FormulaUnsupported, type Node, nowSerial, parseFormula, type Scalar, todaySerial } from './formula';
-import { resolveColor } from './format';
+import { resolveColor as resolveColorIn } from './format';
 
 /**
  * Conditional formatting: rules are compiled once per sheet and evaluated per
@@ -33,7 +34,7 @@ interface XRule {
     font?: { bold?: boolean; italic?: boolean; underline?: unknown; strike?: boolean; color?: Color };
   };
 }
-type Color = Parameters<typeof resolveColor>[0];
+type Color = Parameters<typeof resolveColorIn>[0];
 type Getter = (r: number, c: number) => Scalar;
 export interface XCondFormat {
   ref: string;
@@ -52,10 +53,16 @@ function parseRange(s: string): Rect | null {
 }
 
 /** Differential (dxf) styles store a solid fill colour in bgColor and may omit the pattern. */
-function dxfStyle(style: XRule['style']): CellStyle {
+function dxfStyle(style: XRule['style'], theme: string[]): CellStyle {
   const out: CellStyle = {};
+  const resolveColor = (c: Color) => resolveColorIn(c, theme);
   const fill = style?.fill;
-  if (fill && fill.pattern !== 'none') {
+  if (fill && fill.pattern && fill.pattern !== 'none' && fill.pattern !== 'solid') {
+    // Patterned: fgColor draws the pattern over bgColor.
+    out.bg = '#' + (resolveColor(fill.bgColor) ?? 'FFFFFF');
+    out.pat = fill.pattern;
+    out.pfg = '#' + (resolveColor(fill.fgColor) ?? '000000');
+  } else if (fill && fill.pattern !== 'none') {
     const bg = resolveColor(fill.bgColor) ?? resolveColor(fill.fgColor);
     if (bg) out.bg = '#' + bg;
   }
@@ -97,13 +104,13 @@ export class ConditionalFormats {
   /** Rule types/functions we skipped, for diagnostics. */
   readonly skipped = new Set<string>();
 
-  constructor(formats: XCondFormat[] | undefined) {
+  constructor(formats: XCondFormat[] | undefined, theme?: string[]) {
     for (const cf of formats ?? []) {
       const ranges = cf.ref.split(/\s+/).map(parseRange).filter((r): r is Rect => !!r);
       if (!ranges.length) continue;
       const anchor = { r: ranges[0].r1, c: ranges[0].c1 };
       for (const rule of cf.rules ?? []) {
-        const style = dxfStyle(rule.style);
+        const style = dxfStyle(rule.style, theme ?? DEFAULT_THEME);
         if (!Object.keys(style).length) continue;
         const test = this.compileTest(rule);
         if (!test) continue;

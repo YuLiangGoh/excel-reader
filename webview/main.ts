@@ -827,6 +827,7 @@ window.addEventListener('message', (event: MessageEvent<ToWebview>) => {
       readOnly = msg.readOnly;
       document.body.classList.toggle('no-gridlines', !msg.gridlines);
       setPaper(msg.paper);
+      grid.setScale(msg.scale ?? 1);
       const warnings = [...msg.warnings];
       if (readOnly) warnings.unshift('This file is read-only.');
       showBanner(warnings);
@@ -843,6 +844,7 @@ window.addEventListener('message', (event: MessageEvent<ToWebview>) => {
     case 'settings':
       document.body.classList.toggle('no-gridlines', !msg.gridlines);
       setPaper(msg.paper);
+      grid.setScale(msg.scale ?? 1);
       break;
     case 'refresh': {
       const prevName = sheets[current]?.name;

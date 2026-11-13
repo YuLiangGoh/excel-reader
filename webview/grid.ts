@@ -1,4 +1,4 @@
-import type { CellData, CellInput, Merge, SheetInfo } from '../src/shared/types';
+import type { CellData, CellInput, CellStyle, Merge, SheetInfo } from '../src/shared/types';
 import { colName } from './util';
 
 // ---------------------------------------------------------------------------
@@ -219,7 +219,7 @@ export class Grid {
       for (let r = m[0]; r <= m[2]; r++) for (let c = m[1]; c <= m[3]; c++) this.mergeAt.set(key(r, c), m);
     }
     this.fontFamily = getComputedStyle(this.scroller).fontFamily || this.fontFamily;
-    this.scroller.style.setProperty('--z', String(this.view.zoom));
+    this.scroller.style.setProperty('--z', String(this.z));
     this.scroller.classList.toggle('no-grid', !info.gridlines);
     if (!keepPosition || prevName === undefined) {
       this.scroller.scrollTop = 0;
@@ -237,6 +237,28 @@ export class Grid {
     this.schedule();
   }
 
+  /**
+   * Size multiplier on top of the sheet zoom: 0.75 reproduces Excel for Mac, which
+   * draws one point as one pixel (Windows Excel, and the file's sizes, use 4/3 px).
+   */
+  private scale = 1;
+  /** Effective zoom for drawing: sheet zoom × platform scale. */
+  private get z() {
+    return this.view.zoom * this.scale;
+  }
+
+  setScale(scale: number) {
+    if (scale === this.scale || !(scale > 0)) return;
+    const k = scale / this.scale;
+    this.scale = scale;
+    if (!this.info) return;
+    this.buildAxes();
+    this.scroller.style.setProperty('--z', String(this.z));
+    this.scroller.scrollTop *= k;
+    this.scroller.scrollLeft *= k;
+    this.schedule();
+  }
+
   get frozenRows() {
     return Math.min(this.view.frozenRows, this.rows.count);
   }
@@ -247,7 +269,7 @@ export class Grid {
   /** Build row/column axes from the sheet, local sizes, hidden lines and zoom. */
   private buildAxes() {
     const info = this.info;
-    const z = this.view.zoom;
+    const z = this.z;
     const rowCount = Math.min(MAX_ROWS, Math.max(info.rowCount + EXTRA_ROWS, 200));
     const colCount = Math.min(MAX_COLS, Math.max(info.colCount + EXTRA_COLS, 26));
     const scaled = (base: Record<number, number>, local: Record<number, number> | undefined, hidden: Set<number>) => {
@@ -264,7 +286,7 @@ export class Grid {
   /** CSS font for measuring a cell's text at the current zoom. */
   private fontFor(d: CellData | null | undefined): string {
     const s = d?.s;
-    const px = (s?.size ? (s.size * 4) / 3 : BASE_FONT_PX) * this.view.zoom;
+    const px = (s?.size ? (s.size * 4) / 3 : BASE_FONT_PX) * this.z;
     return `${s?.i ? 'italic ' : ''}${s?.b ? 'bold ' : ''}${px}px ${this.fontFamily}`;
   }
 
@@ -409,6 +431,7 @@ export class Grid {
     const frag = document.createDocumentFragment();
     const drawnMerges = new Set<Merge>();
     const spills: HTMLElement[] = [];
+    const borders: HTMLElement[] = [];
 
     for (let r = yp.first; r <= yp.last; r++) {
       const h = this.rows.size(r);
@@ -426,19 +449,26 @@ export class Grid {
             const t = this.rows.offset(m[0]) - yp.origin;
             const mw = this.cols.offset(m[3] + 1) - this.cols.offset(m[1]);
             const mh = this.rows.offset(m[2] + 1) - this.rows.offset(m[0]);
-            frag.append(this.cellEl(this.host.cell(m[0], m[1]), left, t, mw, mh, true));
+            const md = this.host.cell(m[0], m[1]);
+            frag.append(this.cellEl(md, left, t, mw, mh, true));
+            // As in Excel: top/left edges from the top-left cell, right from the
+            // top-right cell, bottom from the bottom-left cell.
+            const bdAt = (rr: number, cc: number) => this.host.cell(rr, cc)?.s?.bd;
+            const tl = md?.s?.bd;
+            const bd: NonNullable<CellStyle['bd']> = [tl?.[0] ?? null, bdAt(m[0], m[3])?.[1] ?? null, bdAt(m[2], m[1])?.[2] ?? null, tl?.[3] ?? null];
+            if (bd.some(Boolean)) borders.push(borderEl(bd, left, t, mw, mh));
           }
           continue;
         }
         const left = this.cols.offset(c) - xp.origin;
-        const data = c <= skipUntil ? null : this.host.cell(r, c);
+        const raw = this.host.cell(r, c);
+        const data = c <= skipUntil ? null : raw;
         const d = this.cellEl(data, left, top, w, h, false);
-        // Empty cell in a formatted row/column: show that fill.
-        const lineBg = data ? undefined : (this.info.rowStyles[r] ?? this.info.colStyles[c])?.bg;
-        if (lineBg) {
-          d.style.backgroundColor = lineBg;
-          d.classList.add('filled');
-        }
+        // Empty cell in a formatted row/column: show that fill and border.
+        const style = raw?.s ?? (raw ? undefined : (this.info.rowStyles[r] ?? this.info.colStyles[c]));
+        if (!data && style && style !== raw?.s) paintFill(d, style);
+        else if (!data && raw?.s) paintFill(d, raw.s); // covered by spilled text
+        if (style?.bd) borders.push(borderEl(style.bd, left, top, w, h));
         if (data && c > skipUntil) {
           const spillTo = this.spill(data, r, c, w, xp);
           if (spillTo > c) {
@@ -451,8 +481,9 @@ export class Grid {
         frag.append(d);
       }
     }
-    // Spilled text sits above the empty cells it covers.
+    // Spilled text sits above the empty cells it covers; borders above both.
     for (const s of spills) frag.append(s);
+    for (const b of borders) frag.append(b);
 
     // Selection overlay.
     const s = this.sel;
@@ -511,11 +542,8 @@ export class Grid {
       if (s.i) st.fontStyle = 'italic';
       if (s.u || s.st) st.textDecoration = [s.u && 'underline', s.st && 'line-through'].filter(Boolean).join(' ');
       if (s.color) st.color = s.color;
-      if (s.bg) {
-        st.backgroundColor = s.bg;
-        d.classList.add('filled');
-      }
-      if (s.size) st.fontSize = `${Math.round(((s.size * 4) / 3) * this.view.zoom)}px`;
+      paintFill(d, s);
+      if (s.size) st.fontSize = `${Math.round(((s.size * 4) / 3) * this.z)}px`;
     }
     if (data.k === 'e') d.classList.add('err');
     return d;
@@ -525,7 +553,7 @@ export class Grid {
   private spill(data: CellData, r: number, c: number, w: number, xp: Pane): number {
     if (data.k !== 's' || data.s?.wrap || (data.s?.align && data.s.align !== 'left') || !data.v) return c;
     // Cheap early exit when the text surely fits (no glyph is wider than ~0.75em).
-    const fontPx = (data.s?.size ? (data.s.size * 4) / 3 : BASE_FONT_PX) * this.view.zoom;
+    const fontPx = (data.s?.size ? (data.s.size * 4) / 3 : BASE_FONT_PX) * this.z;
     if (data.v.length * fontPx * 0.75 < w - CELL_PAD) return c;
     this.measureCtx.font = this.fontFor(data);
     const need = this.measureCtx.measureText(data.v).width + CELL_PAD;
@@ -793,7 +821,7 @@ export class Grid {
     const onUp = () => {
       window.removeEventListener('mousemove', onMove);
       window.removeEventListener('mouseup', onUp);
-      if (size !== startSize) this.host.onResize(axis, this.resizeIndices(axis, i), Math.round(size / this.view.zoom));
+      if (size !== startSize) this.host.onResize(axis, this.resizeIndices(axis, i), Math.round(size / this.z));
     };
     window.addEventListener('mousemove', onMove);
     window.addEventListener('mouseup', onUp);
@@ -807,7 +835,7 @@ export class Grid {
     for (const i of indices) {
       const v = px ?? (axis === 'col' ? this.info.defaultColWidth : this.info.defaultRowHeight);
       local[i] = v;
-      ax.setSize(i, Math.round(v * this.view.zoom));
+      ax.setSize(i, Math.round(v * this.z));
     }
     store.set(this.info.name, local);
     this.schedule();
@@ -838,7 +866,7 @@ export class Grid {
       max = Math.max(max, this.measureCtx.measureText(d.v).width + CELL_PAD + 4);
     }
     // Stored unzoomed.
-    return Math.min(600, Math.ceil(max / this.view.zoom));
+    return Math.min(600, Math.ceil(max / this.z));
   }
 
   // -------------------------------------------------------------------------
@@ -1041,12 +1069,72 @@ export class Grid {
     const widest = Math.max(...lines.map((l) => this.measureCtx.measureText(l).width));
     const maxW = this.scroller.clientWidth - this.editor.offsetLeft - 4;
     this.editor.style.width = `${Math.max(minW, Math.min(maxW, widest + 16))}px`;
-    this.editor.style.height = `${Math.max(minH, lines.length * 18 * this.view.zoom + 4)}px`;
+    this.editor.style.height = `${Math.max(minH, lines.length * 18 * this.z + 4)}px`;
   }
 }
 
 function key(r: number, c: number) {
   return r * 20_000 + c;
+}
+
+/** Solid or patterned cell fill. */
+function paintFill(d: HTMLElement, s: CellStyle) {
+  if (!s.bg) return;
+  d.style.backgroundColor = s.bg;
+  d.classList.add('filled');
+  if (s.pat && s.pfg) {
+    const p = patternCss(s.pat, s.pfg, s.bg);
+    d.style.backgroundImage = p.image;
+    if (p.size) d.style.backgroundSize = p.size;
+  }
+}
+
+/** Approximates Excel's 8×8 fill patterns with CSS gradients. */
+function patternCss(pat: string, fg: string, bg: string): { image: string; size?: string } {
+  const mix = (pct: number) => `color-mix(in srgb, ${fg} ${pct}%, ${bg})`;
+  const checker = (a: string, b: string) => ({ image: `repeating-conic-gradient(${a} 0 25%, ${b} 0 50%)`, size: '2px 2px' });
+  const lines = (angle: number, on: number, period: number) => ({
+    image: `repeating-linear-gradient(${angle}deg, ${fg} 0 ${on}px, transparent ${on}px ${period}px)`,
+  });
+  switch (pat) {
+    case 'gray0625': return { image: `linear-gradient(${mix(6)}, ${mix(6)})` };
+    case 'gray125': return { image: `linear-gradient(${mix(13)}, ${mix(13)})` };
+    case 'lightGray': return checker(mix(50), bg);
+    case 'mediumGray': return checker(fg, bg);
+    case 'darkGray':
+    case 'darkGrid':
+    case 'darkTrellis': return checker(fg, mix(50));
+    case 'darkHorizontal': return lines(180, 2, 4);
+    case 'lightHorizontal': return lines(180, 1, 4);
+    case 'darkVertical': return lines(90, 2, 4);
+    case 'lightVertical': return lines(90, 1, 4);
+    case 'darkDown': return lines(45, 2, 4);
+    case 'lightDown': return lines(45, 1, 4);
+    case 'darkUp': return lines(-45, 2, 4);
+    case 'lightUp': return lines(-45, 1, 4);
+    case 'lightGrid': return { image: `${lines(0, 1, 4).image}, ${lines(90, 1, 4).image}` };
+    case 'lightTrellis': return { image: `${lines(45, 1, 4).image}, ${lines(-45, 1, 4).image}` };
+    default: return { image: `linear-gradient(${mix(50)}, ${mix(50)})` };
+  }
+}
+
+/**
+ * Cell border overlay. Each line is centred on the grid line, as in Excel, so a
+ * cell's right border and its neighbour's left border land on the same pixels.
+ */
+function borderEl(bd: NonNullable<CellStyle['bd']>, left: number, top: number, w: number, h: number) {
+  const width = (css: string | null) => (css ? parseInt(css, 10) : 0);
+  const [t, r, b, l] = bd.map(width);
+  const e = el('div', 'bd');
+  const x = left - Math.ceil(l / 2);
+  const y = top - Math.ceil(t / 2);
+  place(e, x, y, left + w + Math.floor(r / 2) - x, top + h + Math.floor(b / 2) - y);
+  const st = e.style;
+  if (bd[0]) st.borderTop = bd[0];
+  if (bd[1]) st.borderRight = bd[1];
+  if (bd[2]) st.borderBottom = bd[2];
+  if (bd[3]) st.borderLeft = bd[3];
+  return e;
 }
 
 function place(e: HTMLElement, left: number, top: number, width: number, height: number) {

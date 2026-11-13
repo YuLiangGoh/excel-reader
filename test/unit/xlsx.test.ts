@@ -261,3 +261,23 @@ describe('formatting survives undo and repeated saves', () => {
     expect(cellStyles(saved)).toEqual(before);
   });
 });
+
+describe('theme colours, borders and pattern fills', () => {
+  it("uses the file's own theme and Excel's tint maths", async () => {
+    const m = await XlsxModel.load(fixture('timeline.xlsx'), false);
+    const [row6] = m.getRows(0, 5, 6);
+    // theme 3 ("dark 2") is navy in this file's theme, not Office 2013's slate grey.
+    expect(row6.cells[2]?.s?.bg).toBe('#1F497D');
+  });
+
+  it('reads borders and patterned fills', async () => {
+    const m = await XlsxModel.load(fixture('timeline.xlsx'), false);
+    const [row7] = m.getRows(0, 6, 7);
+    const timeline = row7.cells.slice(8, 22);
+    // White with tint -0.15 is #D9D9D9.
+    expect(timeline[0]?.s?.bd).toEqual(['2px solid #D9D9D9', '1px solid #D9D9D9', '2px solid #D9D9D9', '1px solid #D9D9D9']);
+    const weekend = timeline.find((c) => c?.s?.pat);
+    expect(weekend?.s).toMatchObject({ pat: 'darkTrellis', pfg: '#000000', bg: '#FFFFFF' });
+    expect(timeline.filter((c) => c?.s?.pat)).toHaveLength(4); // two weekends in 14 days
+  });
+});

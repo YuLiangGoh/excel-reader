@@ -2,7 +2,7 @@
   "name": "excel-reader",
   "displayName": "Excel Reader",
   "description": "View and edit Excel (.xlsx, .xlsm) and CSV/TSV files in a clean, theme-aware spreadsheet grid. Keeps formatting and macros when saving.",
-  "version": "0.2.1",
+  "version": "0.2.2",
   "publisher": "ZacharyBenjaminGohYuLiang",
   "license": "MIT",
   "icon": "media/icon.png",
@@ -113,6 +113,21 @@
           "type": "boolean",
           "default": true,
           "description": "Show cell gridlines."
+        },
+        "excelReader.sizing": {
+          "type": "string",
+          "enum": [
+            "matchExcel",
+            "windows",
+            "mac"
+          ],
+          "enumDescriptions": [
+            "Match Excel on this computer: Excel for Mac draws sheets 25% smaller than Excel for Windows.",
+            "Always use Excel for Windows sizing (larger on a Mac).",
+            "Always use Excel for Mac sizing."
+          ],
+          "default": "matchExcel",
+          "description": "How big rows, columns and text are drawn at a given zoom."
         },
         "excelReader.paperMode": {
           "type": "boolean",

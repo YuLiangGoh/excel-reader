@@ -30,8 +30,10 @@ export type ToWebview =
       warnings: string[];
       gridlines: boolean;
       paper: boolean;
+      /** Size multiplier: 0.75 to match Excel for Mac, 1 for Windows sizing. */
+      scale?: number;
     }
-  | { type: 'settings'; gridlines: boolean; paper: boolean }
+  | { type: 'settings'; gridlines: boolean; paper: boolean; scale?: number }
   | { type: 'rows'; sheet: number; reqId: number; rows: RowData[] }
   /** Model changed (edit/undo/redo/revert): drop cached rows and refetch. */
   | { type: 'refresh'; sheets: SheetInfo[]; focus?: { sheet: number; r?: number; c?: number } }

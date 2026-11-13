@@ -113,7 +113,8 @@ async function timeline() {
   header.forEach((h, i) => (ws.getCell(6, i + 1).value = h || null));
   for (let c = 2; c <= lastCol; c++) {
     const cell = ws.getCell(6, c);
-    cell.fill = { type: 'pattern', pattern: 'solid', fgColor: { argb: 'FF44546A' } };
+    // Theme colour "dark 2": navy in this file's theme, slate-grey in Office's newer default.
+    cell.fill = { type: 'pattern', pattern: 'solid', fgColor: { theme: 3 } };
     cell.font = { bold: true, color: { argb: 'FFFFFFFF' } };
     cell.alignment = { horizontal: 'center', vertical: 'middle' };
   }
@@ -151,9 +152,16 @@ async function timeline() {
     for (const c of [2, 4, 5, 6, 7]) ws.getCell(r, c).alignment = { horizontal: 'center' };
   });
   const lastTask = 6 + tasks.length;
-  // Weekends: static white fill down the timeline.
+  // Weekends: hatched pattern fill (automatic black over white) down the timeline.
+  // Every timeline cell gets light grey borders, as the real sheet does with gridlines off.
+  const grey = { theme: 0, tint: -0.1498764000366222 };
   for (let i = 0; i < DAYS; i++) {
-    if ([0, 6].includes(day(i).getUTCDay())) for (let r = 7; r <= lastTask; r++) ws.getCell(r, FIRST_DAY_COL + i).fill = white;
+    const weekend = [0, 6].includes(day(i).getUTCDay());
+    for (let r = 7; r <= lastTask; r++) {
+      const cell = ws.getCell(r, FIRST_DAY_COL + i);
+      if (weekend) cell.fill = { type: 'pattern', pattern: 'darkTrellis', bgColor: { theme: 0 } };
+      cell.border = { left: { style: 'thin', color: grey }, right: { style: 'thin', color: grey }, top: { style: 'medium', color: grey }, bottom: { style: 'medium', color: grey } };
+    }
   }
   const area = `I7:${colName(lastCol)}${lastTask}`;
   ws.addConditionalFormatting({

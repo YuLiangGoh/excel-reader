@@ -10,6 +10,7 @@ import {
   formatNumber,
   isDateFormat,
   parseInput,
+  parseThemeColors,
   pointsToPx,
   toCellStyle,
 } from './format';
@@ -56,6 +57,8 @@ export class XlsxModel implements SheetModel {
   private constructor(
     private readonly wb: ExcelJS.Workbook,
     private readonly macros: MacroParts | undefined,
+    /** The workbook's theme colours, for `theme="n"` references. */
+    private readonly theme: string[],
   ) {}
 
   static async load(data: Uint8Array, isMacroFile: boolean): Promise<XlsxModel> {
@@ -66,7 +69,8 @@ export class XlsxModel implements SheetModel {
     if (wb.worksheets.length === 0) wb.addWorksheet('Sheet1');
 
     const macros = isMacroFile ? await readMacroParts(zip) : undefined;
-    const model = new XlsxModel(wb, macros);
+    const theme = parseThemeColors(await zip.file('xl/theme/theme1.xml')?.async('string'));
+    const model = new XlsxModel(wb, macros, theme);
     for (const ws of wb.worksheets) {
       const code = macros?.sheetCodeNames.get(ws.name);
       if (code) model.codeNames.set(ws, code);
@@ -114,7 +118,7 @@ export class XlsxModel implements SheetModel {
         if (!col) return;
         if (col.hidden) colWidths[i] = 0;
         else if (col.width) colWidths[i] = charWidthToPx(col.width);
-        const s = toCellStyle(col.style as Parameters<typeof toCellStyle>[0]);
+        const s = toCellStyle(col.style as Parameters<typeof toCellStyle>[0], this.theme);
         if (s) colStyles[i] = s;
       });
       const rowHeights: Record<number, number> = {};
@@ -122,7 +126,7 @@ export class XlsxModel implements SheetModel {
       ws.eachRow({ includeEmpty: true }, (row, n) => {
         if (row.hidden) rowHeights[n - 1] = 0;
         else if (row.height) rowHeights[n - 1] = pointsToPx(row.height);
-        const s = toCellStyle((row as unknown as { style?: Parameters<typeof toCellStyle>[0] }).style);
+        const s = toCellStyle((row as unknown as { style?: Parameters<typeof toCellStyle>[0] }).style, this.theme);
         if (s) rowStyles[n - 1] = s;
         if (!hasFormulas) {
           row.eachCell((cell) => {
@@ -165,7 +169,7 @@ export class XlsxModel implements SheetModel {
       const rowCells = (row as unknown as { _cells?: (ExcelJS.Cell | undefined)[] } | undefined)?._cells ?? [];
       rowCells.forEach((cell, i) => {
         if (!cell || cell.type === ExcelJS.ValueType.Merge) return;
-        const d = cellData(cell);
+        const d = cellData(cell, this.theme);
         if (d) cells[i] = d;
       });
       this.applyConditional(ws, r, cells);
@@ -179,7 +183,7 @@ export class XlsxModel implements SheetModel {
     const list = (ws as unknown as { conditionalFormattings?: XCondFormat[] }).conditionalFormattings;
     if (!list?.length) return null;
     let cf = this.cfCache.get(list);
-    if (!cf) this.cfCache.set(list, (cf = new ConditionalFormats(list)));
+    if (!cf) this.cfCache.set(list, (cf = new ConditionalFormats(list, this.theme)));
     return cf;
   }
 
@@ -191,6 +195,11 @@ export class XlsxModel implements SheetModel {
     for (const [c, st] of cf.rowStyles(r, 0, MAX_COLS - 1, get)) {
       const cell = cells[c] ?? { v: '', k: 's' as const };
       const merged = { ...cell.s, ...st };
+      // A conditional fill replaces the cell's own fill, pattern included.
+      if (st.bg && !st.pat) {
+        delete merged.pat;
+        delete merged.pfg;
+      }
       // A conditional fill without a font colour keeps text dark, as on paper.
       if (st.bg && !st.color && !cell.s?.bg) merged.color = '#000000';
       cells[c] = { ...cell, s: merged };
@@ -200,7 +209,7 @@ export class XlsxModel implements SheetModel {
   getText(sheet: number, r: number, c: number): string {
     const row = this.ws(sheet).findRow(r + 1);
     const cell = row?.findCell(c + 1);
-    return (cell && cellData(cell)?.v) ?? '';
+    return (cell && cellData(cell, this.theme)?.v) ?? '';
   }
 
   // -------------------------------------------------------------------------
@@ -557,8 +566,8 @@ function display(value: unknown, numFmt: string | undefined): Pick<CellData, 'v'
   return { v: String(value), k: 's' };
 }
 
-function cellData(cell: ExcelJS.Cell): CellData | null {
-  const s = toCellStyle(cell.style as Parameters<typeof toCellStyle>[0]);
+function cellData(cell: ExcelJS.Cell, theme: string[]): CellData | null {
+  const s = toCellStyle(cell.style as Parameters<typeof toCellStyle>[0], theme);
   const value = cell.value;
   if (value == null) return s ? { v: '', k: 's', s } : null;
 

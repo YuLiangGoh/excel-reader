@@ -11,6 +11,9 @@ export interface CellStyle {
   valign?: 'top' | 'middle' | 'bottom';
   wrap?: true;
   size?: number; // font size in pt
+  pat?: string; // Excel fill pattern (e.g. "darkTrellis"); drawn in `pfg` over `bg`
+  pfg?: string; // pattern colour
+  bd?: [top: string | null, right: string | null, bottom: string | null, left: string | null]; // CSS border shorthands
 }
 
 export type CellKind = 'n' | 's' | 'b' | 'd' | 'e';

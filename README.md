@@ -67,6 +67,7 @@ These change only what you see; the file is never modified.
 - `excelReader.maxFileSizeMB` (default 50): asks before opening larger files.
 - `excelReader.showGridlines` (default true)
 - `excelReader.paperMode` (default false): show sheets on white like Excel
+- `excelReader.sizing` (default `matchExcel`): draw rows, columns and text at the size Excel uses on your computer. Excel for Mac draws sheets 25% smaller than Excel for Windows; choose `windows` or `mac` to force one
 
 ## Development
 ```sh

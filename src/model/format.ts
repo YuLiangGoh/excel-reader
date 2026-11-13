@@ -90,7 +90,24 @@ export function parseInput(raw: string): ParsedInput {
 // Colours & styles
 
 /** Default Office theme palette, indexed by theme colour id. */
-const THEME = ['FFFFFF', '000000', 'E7E6E6', '44546A', '4472C4', 'ED7D31', 'A5A5A5', 'FFC000', '5B9BD5', '70AD47'];
+/** Office 2013–2022 default theme, used when a file has no theme part. Index order is Excel's: lt1, dk1, lt2, dk2, accent1–6, hlink, folHlink. */
+export const DEFAULT_THEME = ['FFFFFF', '000000', 'E7E6E6', '44546A', '4472C4', 'ED7D31', 'A5A5A5', 'FFC000', '5B9BD5', '70AD47', '0563C1', '954F72'];
+
+/**
+ * Reads a workbook's theme colours from xl/theme/theme1.xml, in the order Excel's
+ * `theme="n"` attributes use (light/dark pairs are swapped relative to the XML).
+ */
+export function parseThemeColors(xml: string | undefined): string[] {
+  if (!xml) return DEFAULT_THEME;
+  const scheme = /<a:clrScheme\b[\s\S]*?<\/a:clrScheme>/.exec(xml)?.[0];
+  if (!scheme) return DEFAULT_THEME;
+  const pick = (tag: string, i: number) => {
+    const body = new RegExp(`<a:${tag}>([\\s\\S]*?)</a:${tag}>`).exec(scheme)?.[1] ?? '';
+    const hex = /srgbClr val="([0-9A-Fa-f]{6})"/.exec(body)?.[1] ?? /lastClr="([0-9A-Fa-f]{6})"/.exec(body)?.[1];
+    return hex ? hex.toUpperCase() : DEFAULT_THEME[i];
+  };
+  return ['lt1', 'dk1', 'lt2', 'dk2', 'accent1', 'accent2', 'accent3', 'accent4', 'accent5', 'accent6', 'hlink', 'folHlink'].map(pick);
+}
 
 /** Legacy indexed palette (first 64 entries). */
 const INDEXED = [
@@ -111,19 +128,40 @@ interface ExcelColor {
   indexed?: number;
 }
 
+/** Excel tints adjust HSL luminance (ECMA-376 §18.8.19), not RGB channels. */
 function applyTint(hex: string, tint: number): string {
-  const ch = [0, 2, 4].map((i) => parseInt(hex.slice(i, i + 2), 16));
-  const out = ch.map((v) => Math.round(tint < 0 ? v * (1 + tint) : v + (255 - v) * tint));
-  return out.map((v) => Math.max(0, Math.min(255, v)).toString(16).padStart(2, '0')).join('');
+  const [r, g, b] = [0, 2, 4].map((i) => parseInt(hex.slice(i, i + 2), 16) / 255);
+  const max = Math.max(r, g, b);
+  const min = Math.min(r, g, b);
+  let l = (max + min) / 2;
+  const d = max - min;
+  const sat = d === 0 ? 0 : d / (1 - Math.abs(2 * l - 1));
+  let h = 0;
+  if (d) {
+    if (max === r) h = ((g - b) / d) % 6;
+    else if (max === g) h = (b - r) / d + 2;
+    else h = (r - g) / d + 4;
+    h *= 60;
+    if (h < 0) h += 360;
+  }
+  l = tint < 0 ? l * (1 + tint) : l * (1 - tint) + tint;
+  const c = (1 - Math.abs(2 * l - 1)) * sat;
+  const x = c * (1 - Math.abs(((h / 60) % 2) - 1));
+  const m = l - c / 2;
+  const [r1, g1, b1] =
+    h < 60 ? [c, x, 0] : h < 120 ? [x, c, 0] : h < 180 ? [0, c, x] : h < 240 ? [0, x, c] : h < 300 ? [x, 0, c] : [c, 0, x];
+  return [r1, g1, b1].map((v) => Math.round(Math.max(0, Math.min(1, v + m)) * 255).toString(16).padStart(2, '0')).join('');
 }
 
+const resolveColorIn = (c: ExcelColor | undefined, theme: string[]) => resolveColor(c, theme);
+
 /** Returns a 6-digit hex (no #) or undefined when the colour is automatic/unknown. */
-export function resolveColor(c: ExcelColor | undefined): string | undefined {
+export function resolveColor(c: ExcelColor | undefined, theme: string[] = DEFAULT_THEME): string | undefined {
   if (!c) return undefined;
   let hex: string | undefined;
   if (c.argb && /^[0-9a-f]{8}$/i.test(c.argb)) hex = c.argb.slice(2);
   else if (c.argb && /^[0-9a-f]{6}$/i.test(c.argb)) hex = c.argb;
-  else if (c.theme !== undefined) hex = THEME[c.theme];
+  else if (c.theme !== undefined) hex = theme[c.theme];
   else if (c.indexed !== undefined && c.indexed < INDEXED.length) hex = INDEXED[c.indexed];
   if (!hex) return undefined;
   if (c.tint) hex = applyTint(hex, c.tint);
@@ -135,22 +173,64 @@ interface XStyle {
   font?: { bold?: boolean; italic?: boolean; underline?: unknown; strike?: boolean; color?: ExcelColor; size?: number };
   fill?: { type?: string; pattern?: string; fgColor?: ExcelColor; bgColor?: ExcelColor; stops?: { color: ExcelColor }[] };
   alignment?: { horizontal?: string; vertical?: string; wrapText?: boolean };
+  border?: Partial<Record<'top' | 'right' | 'bottom' | 'left', { style?: string; color?: ExcelColor }>>;
+}
+
+/** Excel border style → CSS [width px, line style]. */
+const BORDER_CSS: Record<string, [number, string]> = {
+  hair: [1, 'dotted'],
+  thin: [1, 'solid'],
+  dotted: [1, 'dotted'],
+  dashed: [1, 'dashed'],
+  dashDot: [1, 'dashed'],
+  dashDotDot: [1, 'dashed'],
+  medium: [2, 'solid'],
+  mediumDashed: [2, 'dashed'],
+  mediumDashDot: [2, 'dashed'],
+  mediumDashDotDot: [2, 'dashed'],
+  slantDashDot: [2, 'dashed'],
+  thick: [3, 'solid'],
+  double: [3, 'double'],
+};
+
+/** Border sides as CSS shorthand ("1px solid #D9D9D9"), top/right/bottom/left. */
+export function toBorders(border: XStyle['border'], theme: string[] = DEFAULT_THEME): CellStyle['bd'] {
+  if (!border) return undefined;
+  const side = (k: 'top' | 'right' | 'bottom' | 'left') => {
+    const b = border[k];
+    const css = b?.style && BORDER_CSS[b.style];
+    if (!css) return null;
+    // Automatic colour follows the text colour, so it stays visible in dark themes.
+    const hex = resolveColor(b.color, theme);
+    return `${css[0]}px ${css[1]} ${hex ? '#' + hex : 'var(--cell-fg)'}`;
+  };
+  const out = [side('top'), side('right'), side('bottom'), side('left')] as NonNullable<CellStyle['bd']>;
+  return out.some(Boolean) ? out : undefined;
 }
 
 const DEFAULT_FONT_SIZE = 11;
 
-export function toCellStyle(style: XStyle | undefined): CellStyle | undefined {
+export function toCellStyle(style: XStyle | undefined, theme: string[] = DEFAULT_THEME): CellStyle | undefined {
   if (!style) return undefined;
   const out: CellStyle = {};
   const { font, fill, alignment } = style;
+  const resolveColor = (c: ExcelColor | undefined) => resolveColorIn(c, theme);
 
   let bg: string | undefined;
-  if (fill?.type === 'pattern' && fill.pattern && fill.pattern !== 'none') {
+  if (fill?.type === 'pattern' && fill.pattern === 'solid') {
     bg = resolveColor(fill.fgColor) ?? resolveColor(fill.bgColor);
+  } else if (fill?.type === 'pattern' && fill.pattern && fill.pattern !== 'none') {
+    // Patterned fill: fgColor draws the pattern (automatic = black) over bgColor (automatic = white).
+    bg = resolveColor(fill.bgColor) ?? 'FFFFFF';
+    out.pat = fill.pattern;
+    out.pfg = '#' + (resolveColor(fill.fgColor) ?? '000000');
   } else if (fill?.type === 'gradient' && fill.stops?.length) {
     bg = resolveColor(fill.stops[0].color);
   }
   if (bg) out.bg = '#' + bg;
+
+  const bd = toBorders(style.border, theme);
+  if (bd) out.bd = bd;
 
   if (font) {
     if (font.bold) out.b = true;

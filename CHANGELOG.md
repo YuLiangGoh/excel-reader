@@ -1,5 +1,18 @@
 # Changelog
 
+## 0.2.2
+
+### Added
+- **Cell borders** are drawn: thin, medium, thick, dashed, dotted and double, in the file's colours.
+- **Patterned fills** (hatched, striped, dotted and so on) are drawn, such as dark weekend columns in a Gantt chart.
+- **Sizing matches Excel on your computer.** On a Mac, sheets are drawn at Excel for Mac's size, 25% smaller than Excel for Windows. Change it with `excelReader.sizing`.
+
+### Fixed
+- Theme colours come from the file's own theme, so a header that is navy in Excel is no longer grey.
+- Lighter and darker theme shades ("White, darker 15%" and so on) are calculated the way Excel does.
+- A conditional fill now replaces a cell's patterned fill, as in Excel.
+- Column letters shrink with zoom, so they no longer overlap at small zoom levels.
+
 ## 0.2.1
 
 ### Fixed
