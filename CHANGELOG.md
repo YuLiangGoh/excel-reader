@@ -1,5 +1,10 @@
 # Changelog
 
+## 0.2.7
+
+### Fixed
+- Editing a cell now looks like the cell: white with black text in paper mode, and the cell's own fill, text colour, font and alignment when it has them. It used to take the colour theme's input box colours.
+
 ## 0.2.6
 
 ### Added

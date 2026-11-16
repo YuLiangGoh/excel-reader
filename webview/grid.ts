@@ -1182,6 +1182,7 @@ export class Grid {
     this.scrollIntoView(a.r1, a.c1);
     this.editor.value = initial ?? original;
     this.editor.style.display = 'block';
+    this.styleEditor();
     this.positionEditor();
     this.editor.focus();
     const end = this.editor.value.length;
@@ -1196,6 +1197,7 @@ export class Grid {
       const a = this.activeRange();
       this.editing = { r: a.r1, c: a.c1, original: this.activeText(), typed: false };
       this.editor.style.display = 'block';
+      this.styleEditor();
     }
     this.editor.value = text;
     this.positionEditor();
@@ -1247,6 +1249,25 @@ export class Grid {
     }
   }
 
+  /** Gives the editor the edited cell's fill, text colour, font and alignment. */
+  private styleEditor() {
+    if (!this.editing) return;
+    const s = this.host.cell(this.editing.r, this.editing.c)?.s;
+    const st = this.editor.style;
+    st.background = s?.bg ?? '';
+    st.color = s?.color ?? '';
+    st.fontWeight = s?.b ? 'bold' : '';
+    st.fontStyle = s?.i ? 'italic' : '';
+    st.textDecoration = [s?.u && 'underline', s?.st && 'line-through'].filter(Boolean).join(' ');
+    st.fontSize = `${this.editorFontPx()}px`;
+    st.textAlign = s?.align === 'center' || s?.align === 'right' ? s.align : '';
+  }
+
+  private editorFontPx() {
+    const size = this.editing ? this.host.cell(this.editing.r, this.editing.c)?.s?.size : undefined;
+    return (size ? (size * 4) / 3 : BASE_FONT_PX) * this.z;
+  }
+
   private positionEditor() {
     if (!this.editing) return;
     const m = this.mergeOf(this.editing.r, this.editing.c);
@@ -1263,12 +1284,12 @@ export class Grid {
   private autosizeEditor() {
     const minW = Number(this.editor.dataset.minW ?? 0);
     const minH = Number(this.editor.dataset.minH ?? 0);
-    this.measureCtx.font = this.fontFor(null);
+    this.measureCtx.font = this.fontFor(this.editing && this.host.cell(this.editing.r, this.editing.c));
     const lines = this.editor.value.split('\n');
     const widest = Math.max(...lines.map((l) => this.measureCtx.measureText(l).width));
     const maxW = this.scroller.clientWidth - this.editor.offsetLeft - 4;
     this.editor.style.width = `${Math.max(minW, Math.min(maxW, widest + 16))}px`;
-    this.editor.style.height = `${Math.max(minH, lines.length * 18 * this.z + 4)}px`;
+    this.editor.style.height = `${Math.max(minH, lines.length * this.editorFontPx() * 1.25 + 4)}px`;
   }
 }
 

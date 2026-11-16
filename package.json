@@ -2,7 +2,7 @@
   "name": "excel-reader",
   "displayName": "Excel Reader",
   "description": "View and edit Excel (.xlsx, .xlsm) and CSV/TSV files in a clean, theme-aware spreadsheet grid. Keeps formatting and macros when saving.",
-  "version": "0.2.6",
+  "version": "0.2.7",
   "publisher": "ZacharyBenjaminGohYuLiang",
   "license": "MIT",
   "icon": "media/icon.png",

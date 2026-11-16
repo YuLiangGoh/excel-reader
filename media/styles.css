@@ -173,8 +173,11 @@ body.paper { --cell-bg: #ffffff; --cell-fg: #000000; --cell-grid: #d4d4d4; }
   resize: none;
   border: 2px solid var(--accent);
   outline: none;
-  background: var(--input-bg);
-  color: var(--input-fg);
+  /* Like the cell being edited: the sheet surface (white in paper mode), with the
+     cell's own fill, colour and font applied inline by Grid.styleEditor. */
+  background: var(--cell-bg);
+  color: var(--cell-fg);
+  caret-color: currentColor;
   font: inherit;
   font-size: calc(13px * var(--z, 1));
   line-height: 1.25;
