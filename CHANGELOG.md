@@ -1,5 +1,17 @@
 # Changelog
 
+## 0.2.6
+
+### Added
+- **Form controls are kept when saving.** Checkboxes, buttons, dropdowns and other form controls stay in the workbook, still linked to their cells and macros. They don't move when rows or columns are inserted or deleted.
+
+### Changed
+- Sheets open in paper mode (white, like Excel) by default. Switch it off with the page button or `excelReader.paperMode`.
+
+### Fixed
+- Workbooks with cell notes no longer warn that form controls will be removed.
+- Workbooks with ActiveX controls or header and footer pictures now warn that saving removes them.
+
 ## 0.2.5
 
 ### Added

@@ -11,7 +11,7 @@ function displaySettings() {
   const sizing = cfg.get<string>('sizing', 'matchExcel');
   // Excel for Mac draws 1pt as 1px; Windows Excel (and the file's own sizes) use 4/3 px.
   const mac = sizing === 'mac' || (sizing === 'matchExcel' && process.platform === 'darwin');
-  return { gridlines: cfg.get('showGridlines', true), paper: cfg.get('paperMode', false), scale: mac ? 0.75 : 1 };
+  return { gridlines: cfg.get('showGridlines', true), paper: cfg.get('paperMode', true), scale: mac ? 0.75 : 1 };
 }
 const MAX_COPY_CELLS = 1_000_000;
 

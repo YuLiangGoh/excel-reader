@@ -15,6 +15,7 @@ import {
   toCellStyle,
 } from './format';
 import { injectMacros, readMacroParts, type MacroParts } from './xlsmMacros';
+import { injectFormControls, readFormControls, type SheetControls } from './formControls';
 import { ConditionalFormats, type XCondFormat } from './conditional';
 import { evaluate, FormulaError, FormulaUnsupported, type Node, nowSerial, parseFormula, type Scalar, todaySerial } from './formula';
 
@@ -32,7 +33,7 @@ const LOSSY_PARTS: [RegExp, string][] = [
   [/^xl\/timelines\//, 'timelines'],
   [/^xl\/threadedComments\//, 'threaded comments'],
   [/^xl\/externalLinks\//, 'external links'],
-  [/^xl\/drawings\/vmlDrawing.*\.vml$|^xl\/ctrlProps\//, 'form controls'],
+  [/^xl\/activeX\//, 'ActiveX controls'],
 ];
 
 // Loose view of ExcelJS internals we rely on.
@@ -53,6 +54,8 @@ export class XlsxModel implements SheetModel {
   private readonly cfCache = new WeakMap<object, ConditionalFormats>();
   /** VBA codeName per worksheet, so renamed sheets keep their module. */
   private readonly codeNames = new Map<ExcelJS.Worksheet, string>();
+  /** Form controls per worksheet, put back on save (ExcelJS drops them). */
+  private readonly controls = new Map<ExcelJS.Worksheet, SheetControls>();
 
   private constructor(
     private readonly wb: ExcelJS.Workbook,
@@ -75,8 +78,13 @@ export class XlsxModel implements SheetModel {
       const code = macros?.sheetCodeNames.get(ws.name);
       if (code) model.codeNames.set(ws, code);
     }
+    const controls = await readFormControls(zip);
+    for (const ws of wb.worksheets) {
+      const c = controls.sheets.get(ws.name);
+      if (c) model.controls.set(ws, c);
+    }
 
-    const lost = new Set<string>();
+    const lost = new Set<string>(controls.lost);
     zip.forEach((path) => {
       for (const [re, label] of LOSSY_PARTS) if (re.test(path)) lost.add(label);
     });
@@ -509,7 +517,13 @@ export class XlsxModel implements SheetModel {
 
   async serialize(): Promise<Uint8Array> {
     this.clearStaleStyleIds();
-    const buf = new Uint8Array(await this.wb.xlsx.writeBuffer());
+    let buf: Uint8Array = new Uint8Array(await this.wb.xlsx.writeBuffer());
+    const controls = new Map<string, SheetControls>();
+    for (const ws of this.wb.worksheets) {
+      const c = this.controls.get(ws);
+      if (c) controls.set(ws.name, c);
+    }
+    if (controls.size) buf = await injectFormControls(buf, controls);
     if (!this.macros) return buf;
     const names = new Map<string, string>();
     for (const ws of this.wb.worksheets) {

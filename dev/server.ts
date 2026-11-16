@@ -32,7 +32,7 @@ async function handle(file: string, msg: ToHost | { type: 'undo' | 'redo' }): Pr
   try {
     switch (msg.type) {
       case 'ready':
-        return [{ type: 'init', fileName: file, kind: file.endsWith('.xlsm') ? 'xlsm' : /\.(csv|tsv)$/.test(file) ? 'csv' : 'xlsx', sheets: m.sheets(), readOnly: false, warnings: m.warnings, gridlines: true, paper: false, scale: Number(process.env.SCALE ?? 1) }];
+        return [{ type: 'init', fileName: file, kind: file.endsWith('.xlsm') ? 'xlsm' : /\.(csv|tsv)$/.test(file) ? 'csv' : 'xlsx', sheets: m.sheets(), readOnly: false, warnings: m.warnings, gridlines: true, paper: true, scale: Number(process.env.SCALE ?? 1) }];
       case 'getRows':
         return [{ type: 'rows', sheet: msg.sheet, reqId: msg.reqId, rows: packRows(m.getRows(msg.sheet, msg.from, Math.min(msg.to, msg.from + 2000))) }];
       case 'find': {

@@ -3,6 +3,13 @@
   "tasks": [
     { "type": "npm", "script": "build", "group": "build", "problemMatcher": [] },
     {
+      "label": "Prepare Extension Host",
+      "dependsOn": ["npm: build"],
+      "type": "shell",
+      "command": "node scripts/dev-host.mjs",
+      "problemMatcher": []
+    },
+    {
       "label": "Run Extension (no debugger)",
       "type": "shell",
       "command": "npm run build && code --new-window --extensionDevelopmentPath=\"${workspaceFolder}\" --disable-extensions \"${workspaceFolder}/test/fixtures\"",

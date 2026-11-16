@@ -1,4 +1,5 @@
 import JSZip from 'jszip';
+import { sheetPaths } from './zipXml';
 
 /**
  * ExcelJS drops the VBA project when it writes a workbook. We keep the raw
@@ -106,30 +107,4 @@ function setCodeName(xml: string, tag: string, code: string, parent: RegExp): st
   return xml.replace(parent, (p) => `${p}<${tag} ${attr}/>`);
 }
 
-/** Sheet name → zip path of its worksheet XML. */
-async function sheetPaths(zip: JSZip): Promise<[string, string][]> {
-  const wbXml = (await zip.file('xl/workbook.xml')?.async('string')) ?? '';
-  const rels = (await zip.file('xl/_rels/workbook.xml.rels')?.async('string')) ?? '';
-  const targets = new Map<string, string>();
-  for (const m of rels.matchAll(/<Relationship\b([^>]*)\/?>/g)) {
-    const id = attrOf(m[1], 'Id');
-    const target = attrOf(m[1], 'Target');
-    if (id && target) targets.set(id, target.startsWith('/') ? target.slice(1) : `xl/${target}`);
-  }
-  const out: [string, string][] = [];
-  for (const m of wbXml.matchAll(/<sheet\b([^>]*)\/?>/g)) {
-    const name = attrOf(m[1], 'name');
-    const rid = attrOf(m[1], 'r:id');
-    const path = rid && targets.get(rid);
-    if (name && path) out.push([unescapeXml(name), path]);
-  }
-  return out;
-}
-
-function attrOf(attrs: string, name: string): string | undefined {
-  return new RegExp(`(?:^|\\s)${name.replace(':', '\\:')}="([^"]*)"`).exec(attrs)?.[1];
-}
-
-const unescapeXml = (s: string) =>
-  s.replace(/&lt;/g, '<').replace(/&gt;/g, '>').replace(/&quot;/g, '"').replace(/&apos;/g, "'").replace(/&amp;/g, '&');
 const escapeAttr = (s: string) => s.replace(/&/g, '&amp;').replace(/"/g, '&quot;').replace(/</g, '&lt;');

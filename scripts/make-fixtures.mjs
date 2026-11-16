@@ -221,6 +221,70 @@ writeFileSync(new URL('styled.xlsx', dir), styledBuf);
   writeFileSync(new URL('macros.xlsm', dir), await zip.generateAsync({ type: 'nodebuffer', compression: 'DEFLATE' }));
 }
 
+// Form controls, laid out the way Excel writes them: a checkbox linked to B2
+// and a button on "Form", sharing the VML drawing with a note on A1. "Notes"
+// has only a note. ExcelJS can't write controls, so they're patched in.
+{
+  const wb = new ExcelJS.Workbook();
+  const form = wb.addWorksheet('Form');
+  form.getCell('A1').value = 'Task';
+  form.getCell('A1').note = 'Tick the box when done';
+  form.getCell('A2').value = 'Done?';
+  form.getCell('B2').value = false;
+  const notes = wb.addWorksheet('Notes');
+  notes.getCell('A1').value = 'Hello';
+  notes.getCell('A1').note = 'Just a note';
+  const zip = await JSZip.loadAsync(await wb.xlsx.writeBuffer());
+
+  const X14 = 'http://schemas.microsoft.com/office/spreadsheetml/2009/9/main';
+  zip.file('xl/ctrlProps/ctrlProp1.xml', `<?xml version="1.0" encoding="UTF-8" standalone="yes"?>\n<formControlPr xmlns="${X14}" objectType="CheckBox" fmlaLink="$B$2" lockText="1" noThreeD="1"/>`);
+  zip.file('xl/ctrlProps/ctrlProp2.xml', `<?xml version="1.0" encoding="UTF-8" standalone="yes"?>\n<formControlPr xmlns="${X14}" objectType="Button" lockText="1"/>`);
+  let ct = await zip.file('[Content_Types].xml').async('string');
+  for (const n of [1, 2]) ct = ct.replace('</Types>', `<Override PartName="/xl/ctrlProps/ctrlProp${n}.xml" ContentType="application/vnd.ms-excel.controlproperties+xml"/></Types>`);
+  zip.file('[Content_Types].xml', ct);
+
+  const relsPath = 'xl/worksheets/_rels/sheet1.xml.rels';
+  let rels = await zip.file(relsPath).async('string');
+  rels = rels.replace(
+    '</Relationships>',
+    [1, 2].map((n) => `<Relationship Id="rId${90 + n}" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/ctrlProp" Target="../ctrlProps/ctrlProp${n}.xml"/>`).join('') + '</Relationships>',
+  );
+  zip.file(relsPath, rels);
+
+  const vmlRid = /<legacyDrawing r:id="([^"]*)"/.exec(await zip.file('xl/worksheets/sheet1.xml').async('string'))[1];
+  const vmlName = new RegExp(`Id="${vmlRid}"[^>]*Target="../drawings/([^"]*)"`).exec(rels)[1];
+  const vml = await zip.file(`xl/drawings/${vmlName}`).async('string');
+  const shape = (id, type, anchor, extra) =>
+    `<v:shape id="_x0000_s${id}" type="#_x0000_t201" style="position:absolute;margin-left:120pt;margin-top:15pt;width:60pt;height:15pt;z-index:${id - 1024}" filled="f" stroked="f" o:insetmode="auto">` +
+    `<v:textbox style="mso-direction-alt:auto" o:singleclick="f"><div style="text-align:left"><font face="Calibri" size="220" color="#000000">${type === 'Checkbox' ? 'Done' : 'Run'}</font></div></v:textbox>` +
+    `<x:ClientData ObjectType="${type}"><x:Anchor>${anchor}</x:Anchor><x:AutoFill>False</x:AutoFill><x:AutoLine>False</x:AutoLine><x:TextVAlign>Center</x:TextVAlign>${extra}</x:ClientData></v:shape>`;
+  const t201 = '<v:shapetype id="_x0000_t201" coordsize="21600,21600" o:spt="201" path="m,l,21600r21600,l21600,xe"><v:stroke joinstyle="miter"/><v:path shadowok="f" o:extrusionok="f" strokeok="f" fillok="f" o:connecttype="rect"/><o:lock v:ext="edit" shapetype="t"/></v:shapetype>';
+  zip.file(
+    `xl/drawings/${vmlName}`,
+    vml.replace(
+      '</xml>',
+      t201 + shape(1026, 'Checkbox', '1, 0, 1, 0, 2, 0, 2, 0', '<x:FmlaLink>$B$2</x:FmlaLink><x:NoThreeD/>') + shape(1027, 'Button', '1, 0, 3, 0, 2, 0, 4, 0', '<x:FmlaMacro>[0]!Run</x:FmlaMacro>') + '</xml>',
+    ),
+  );
+
+  const control = (id, rid, name, r1, r2) =>
+    `<mc:AlternateContent xmlns:mc="http://schemas.openxmlformats.org/markup-compatibility/2006"><mc:Choice Requires="x14">` +
+    `<control shapeId="${id}" r:id="${rid}" name="${name}"><controlPr defaultSize="0" autoFill="0" autoLine="0" autoPict="0"><anchor moveWithCells="1">` +
+    `<from><xdr:col>1</xdr:col><xdr:colOff>0</xdr:colOff><xdr:row>${r1}</xdr:row><xdr:rowOff>0</xdr:rowOff></from>` +
+    `<to><xdr:col>2</xdr:col><xdr:colOff>0</xdr:colOff><xdr:row>${r2}</xdr:row><xdr:rowOff>0</xdr:rowOff></to>` +
+    `</anchor></controlPr></control></mc:Choice></mc:AlternateContent>`;
+  let s1 = await zip.file('xl/worksheets/sheet1.xml').async('string');
+  s1 = s1.replace(/<worksheet\b[^>]*/, (m) => `${m} xmlns:xdr="http://schemas.openxmlformats.org/drawingml/2006/spreadsheetDrawing" xmlns:x14="${X14}"`);
+  s1 = s1.replace(
+    '</worksheet>',
+    `<mc:AlternateContent xmlns:mc="http://schemas.openxmlformats.org/markup-compatibility/2006"><mc:Choice Requires="x14"><controls>` +
+      control(1026, 'rId91', 'Check Box 1', 0, 1) + control(1027, 'rId92', 'Button 2', 2, 3) +
+      `</controls></mc:Choice></mc:AlternateContent></worksheet>`,
+  );
+  zip.file('xl/worksheets/sheet1.xml', s1);
+  writeFileSync(new URL('controls.xlsx', dir), await zip.generateAsync({ type: 'nodebuffer', compression: 'DEFLATE' }));
+}
+
 writeFileSync(
   new URL('people.csv', dir),
   'name,age,city,notes\r\nAlice,30,London,"Likes ""quotes"", commas"\r\nBob,25,Paris,\r\nCarol,41,"New York","multi\r\nline"\r\n',

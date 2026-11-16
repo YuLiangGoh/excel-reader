@@ -230,6 +230,131 @@ describe('xlsm macros', () => {
   });
 });
 
+describe('form controls', () => {
+  /** Per sheet name: sheet XML, its rels, and its legacy VML drawing. */
+  const parts = async (buf: Uint8Array) => {
+    const zip = await JSZip.loadAsync(buf);
+    const wbXml = await zip.file('xl/workbook.xml')!.async('string');
+    const wbRels = await zip.file('xl/_rels/workbook.xml.rels')!.async('string');
+    const out = new Map<string, { xml: string; rels: string; vml: string }>();
+    for (const [, name, rid] of wbXml.matchAll(/<sheet\b[^>]*name="([^"]*)"[^>]*r:id="([^"]*)"/g)) {
+      const target = new RegExp(`Id="${rid}"[^>]*Target="([^"]*)"`).exec(wbRels)![1];
+      const path = `xl/${target.replace(/^\/?xl\//, '')}`;
+      const xml = await zip.file(path)!.async('string');
+      const rels = (await zip.file(path.replace(/([^/]+)$/, '_rels/$1.rels'))?.async('string')) ?? '';
+      const vmlRid = /<legacyDrawing r:id="([^"]*)"/.exec(xml)?.[1];
+      const vmlTarget = vmlRid && new RegExp(`Id="${vmlRid}"[^>]*Target="\\.\\./([^"]*)"`).exec(rels)?.[1];
+      const vml = (vmlTarget && (await zip.file(`xl/${vmlTarget}`)?.async('string'))) || '';
+      out.set(name, { xml, rels, vml });
+    }
+    return { zip, sheets: out };
+  };
+  const shapeIds = (vml: string) => [...vml.matchAll(/<v:shape\s[^>]*\bid="_x0000_s(\d+)"/g)].map((m) => m[1]);
+
+  it('does not warn about notes alone', async () => {
+    const wb = new ExcelJS.Workbook();
+    const ws = wb.addWorksheet('S');
+    ws.getCell('A1').value = 'x';
+    ws.getCell('A1').note = 'a note';
+    const m = await XlsxModel.load(new Uint8Array(await wb.xlsx.writeBuffer()), false);
+    expect(m.warnings).toEqual([]);
+  });
+
+  it('does not warn about form controls it keeps', async () => {
+    const m = await XlsxModel.load(fixture('controls.xlsx'), false);
+    expect(m.warnings).toEqual([]);
+  });
+
+  it('keeps controls and notes across edits and renames', async () => {
+    const m = await XlsxModel.load(fixture('controls.xlsx'), false);
+    m.setCells(0, [{ r: 1, c: 1, input: 'TRUE' }]);
+    m.renameSheet(0, 'Checklist');
+    const out = await m.serialize();
+    const { zip, sheets } = await parts(out);
+    const s = sheets.get('Checklist')!;
+
+    const ctrlRids = [...s.xml.matchAll(/<control\b[^>]*r:id="([^"]*)"/g)].map((x) => x[1]);
+    expect(ctrlRids).toHaveLength(2);
+    const ct = await zip.file('[Content_Types].xml')!.async('string');
+    for (const rid of ctrlRids) {
+      const target = new RegExp(`Id="${rid}"[^>]*ctrlProp"[^>]*Target="\\.\\./([^"]*)"|Id="${rid}"[^>]*Target="\\.\\./([^"]*)"`).exec(s.rels)!;
+      const part = `xl/${target[1] ?? target[2]}`;
+      expect(zip.file(part)).not.toBeNull();
+      expect(ct).toContain(`PartName="/${part}" ContentType="application/vnd.ms-excel.controlproperties+xml"`);
+    }
+    expect(await zip.file(/ctrlProps\//)[0].async('string')).toContain('fmlaLink="$B$2"');
+
+    // Every control's shape is in the sheet's VML, next to the note, with unique ids.
+    const ids = shapeIds(s.vml);
+    expect(new Set(ids).size).toBe(ids.length);
+    for (const [, id] of s.xml.matchAll(/<control\b[^>]*shapeId="(\d+)"/g)) expect(ids).toContain(id);
+    expect(s.vml).toContain('ObjectType="Note"');
+    expect(s.vml).toContain('ObjectType="Checkbox"');
+    expect(s.vml).toContain('id="_x0000_t201"');
+
+    // Schema order: legacyDrawing, then controls, before anything that must follow.
+    expect(s.xml.indexOf('<legacyDrawing')).toBeLessThan(s.xml.indexOf('<controls>'));
+    expect(s.xml).toMatch(/<worksheet\b[^>]*xmlns:xdr=/);
+    expect(s.xml).toMatch(/<worksheet\b[^>]*xmlns:x14=/);
+    expect(sheets.get('Notes')!.xml).not.toContain('<controls');
+
+    const wb = await reload(out);
+    expect(wb.getWorksheet('Checklist')!.getCell('B2').value).toBe(true);
+    expect(wb.getWorksheet('Checklist')!.getCell('A1').note).toBeTruthy();
+    expect(wb.getWorksheet('Notes')!.getCell('A1').note).toBeTruthy();
+  });
+
+  it('adds its own VML when the sheet has no notes left', async () => {
+    // The fixture without the note on Form!A1: controls alone in the VML.
+    const zip = await JSZip.loadAsync(fixture('controls.xlsx'));
+    const relsPath = 'xl/worksheets/_rels/sheet1.xml.rels';
+    zip.file(relsPath, (await zip.file(relsPath)!.async('string')).replace(/<Relationship\b[^>]*relationships\/comments"[^>]*\/>/, ''));
+    zip.remove('xl/comments1.xml');
+    const m = await XlsxModel.load(await zip.generateAsync({ type: 'uint8array' }), false);
+    const { sheets } = await parts(await m.serialize());
+    const s = sheets.get('Form')!;
+    expect(s.vml).not.toContain('ObjectType="Note"');
+    expect(shapeIds(s.vml)).toEqual(['1026', '1027']);
+    expect(s.xml.match(/<legacyDrawing\b/g)).toHaveLength(1);
+  });
+
+  it('is stable across repeated saves', async () => {
+    const once = await (await XlsxModel.load(fixture('controls.xlsx'), false)).serialize();
+    const twice = await (await XlsxModel.load(once, false)).serialize();
+    const a = (await parts(once)).sheets.get('Form')!;
+    const b = (await parts(twice)).sheets.get('Form')!;
+    expect(b.xml.match(/<control\b/g)).toHaveLength(2);
+    expect(b.rels.match(/ctrlProp"/g)).toHaveLength(2);
+    expect(shapeIds(b.vml)).toEqual(shapeIds(a.vml));
+    expect((await JSZip.loadAsync(twice)).file(/ctrlProps\//)).toHaveLength(2);
+  });
+
+  it('drops the controls of a deleted sheet', async () => {
+    const m = await XlsxModel.load(fixture('controls.xlsx'), false);
+    m.deleteSheet(0);
+    const zip = await JSZip.loadAsync(await m.serialize());
+    expect(zip.file(/ctrlProps\//)).toHaveLength(0);
+  });
+
+  it('keeps controls and macros together', async () => {
+    const zip = await JSZip.loadAsync(fixture('controls.xlsx'));
+    zip.file('xl/vbaProject.bin', new Uint8Array([0xd0, 0xcf, 0x11, 0xe0, 1, 2, 3]));
+    const m = await XlsxModel.load(await zip.generateAsync({ type: 'uint8array' }), true);
+    const out = await JSZip.loadAsync(await m.serialize());
+    expect(out.file('xl/vbaProject.bin')).not.toBeNull();
+    expect(out.file(/ctrlProps\//)).toHaveLength(2);
+    expect(await out.file('xl/worksheets/sheet1.xml')!.async('string')).toContain('<controls>');
+  });
+
+  it('warns about ActiveX controls', async () => {
+    const zip = await JSZip.loadAsync(fixture('controls.xlsx'));
+    zip.file('xl/activeX/activeX1.xml', '<ax:ocx xmlns:ax="http://schemas.microsoft.com/office/2006/activeX"/>');
+    const m = await XlsxModel.load(await zip.generateAsync({ type: 'uint8array' }), false);
+    expect(m.warnings.join(' ')).toContain('ActiveX controls');
+    expect(m.warnings.join(' ')).not.toContain('form controls');
+  });
+});
+
 describe('formatting survives undo and repeated saves', () => {
   const cellStyles = (m: XlsxModel) => m.getRows(0, 0, 6).map((r) => r.cells.slice(0, 4).map((c) => c?.s ?? null));
 

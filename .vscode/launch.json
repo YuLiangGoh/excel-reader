@@ -7,17 +7,29 @@
       "request": "launch",
       // --disable-extensions: only Excel Reader loads in the test window. Other installed
       // extensions were crashing the debugged extension host at startup.
-      "args": ["--extensionDevelopmentPath=${workspaceFolder}", "--disable-extensions", "${workspaceFolder}/test/fixtures"],
+      // --user-data-dir: the test window gets its own settings and window state, so it
+      // doesn't restore windows from earlier sessions next to test/fixtures.
+      "args": [
+        "--extensionDevelopmentPath=${workspaceFolder}",
+        "--user-data-dir=${workspaceFolder}/.vscode-test/dev-user-data",
+        "--disable-extensions",
+        "${workspaceFolder}/test/fixtures"
+      ],
       "outFiles": ["${workspaceFolder}/dist/**/*.js"],
-      "preLaunchTask": "npm: build"
+      "preLaunchTask": "Prepare Extension Host"
     },
     {
       "name": "Run Extension (with all my extensions)",
       "type": "extensionHost",
       "request": "launch",
-      "args": ["--extensionDevelopmentPath=${workspaceFolder}", "${workspaceFolder}/test/fixtures"],
+      "args": [
+        "--extensionDevelopmentPath=${workspaceFolder}",
+        "--user-data-dir=${workspaceFolder}/.vscode-test/dev-user-data",
+        "--extensions-dir=${userHome}/.vscode/extensions",
+        "${workspaceFolder}/test/fixtures"
+      ],
       "outFiles": ["${workspaceFolder}/dist/**/*.js"],
-      "preLaunchTask": "npm: build"
+      "preLaunchTask": "Prepare Extension Host"
     }
   ]
 }

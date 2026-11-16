@@ -58,7 +58,8 @@ These change only what you see; the file is never modified.
 ## Limitations
 - **No full formula engine.** Cell values show the results Excel last calculated. A small evaluator runs only the conditional-formatting rules, and supports common functions such as `TODAY`, `AND`/`OR`/`IF`, date functions, `SUM`/`MIN`/`MAX` and text search. Edited formulas are calculated when the file is next opened in Excel; the file is saved with "recalculate on open" set.
 - **Moving rows and columns does not rewrite formula references** that point across the change. Merged cells and column widths do move with the data.
-- **Content Excel Reader cannot preserve:** charts, pivot tables, slicers, timelines, threaded comments, form controls and external links are removed on save. A banner warns you when a workbook contains any of these.
+- **Form controls** (checkboxes, buttons, dropdowns) are kept when saving, but stay where they were: inserting or deleting rows and columns does not move them.
+- **Content Excel Reader cannot preserve:** charts, pivot tables, slicers, timelines, threaded comments, ActiveX controls, header and footer pictures and external links are removed on save. A banner warns you when a workbook contains any of these.
 - CSV/TSV can't store colours or sizes: the colour buttons are disabled, and row/column resizing only changes the view.
 - CSV: values are saved exactly as typed. Quotes are only written where needed, so a field like `"New York"` is saved as `New York`.
 - Legacy `.xls` and `.ods` are not supported.
@@ -66,7 +67,7 @@ These change only what you see; the file is never modified.
 ## Settings
 - `excelReader.maxFileSizeMB` (default 50): asks before opening larger files.
 - `excelReader.showGridlines` (default true)
-- `excelReader.paperMode` (default false): show sheets on white like Excel
+- `excelReader.paperMode` (default true): show sheets on white like Excel
 - `excelReader.sizing` (default `matchExcel`): draw rows, columns and text at the size Excel uses on your computer. Excel for Mac draws sheets 25% smaller than Excel for Windows; choose `windows` or `mac` to force one
 
 ## Development
