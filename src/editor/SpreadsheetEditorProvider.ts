@@ -15,7 +15,7 @@ function displaySettings() {
 }
 const MAX_COPY_CELLS = 1_000_000;
 
-export class SpreadsheetEditorProvider implements vscode.CustomEditorProvider<SpreadsheetDocument> {
+export class SpreadsheetEditorProvider implements vscode.CustomReadonlyEditorProvider<SpreadsheetDocument> {
   static readonly xlsxViewType = 'excelReader.spreadsheet';
   static readonly csvViewType = 'excelReader.csv';
 
@@ -25,13 +25,12 @@ export class SpreadsheetEditorProvider implements vscode.CustomEditorProvider<Sp
     return vscode.Disposable.from(
       vscode.window.registerCustomEditorProvider(SpreadsheetEditorProvider.xlsxViewType, provider, options),
       vscode.window.registerCustomEditorProvider(SpreadsheetEditorProvider.csvViewType, provider, options),
+      vscode.commands.registerCommand('excelReader.save', (uri?: vscode.Uri) => provider.saveDocument(uri)),
     );
   }
 
-  private readonly _onDidChangeCustomDocument = new vscode.EventEmitter<
-    vscode.CustomDocumentEditEvent<SpreadsheetDocument>
-  >();
-  readonly onDidChangeCustomDocument = this._onDidChangeCustomDocument.event;
+  private readonly docs = new Map<string, SpreadsheetDocument>();
+  private activeDoc: SpreadsheetDocument | undefined;
 
   /**
    * The last range copied in any Excel Reader editor, with its values and
@@ -44,14 +43,18 @@ export class SpreadsheetEditorProvider implements vscode.CustomEditorProvider<Sp
 
   constructor(private readonly context: vscode.ExtensionContext) {}
 
-  async openCustomDocument(
-    uri: vscode.Uri,
-    openContext: vscode.CustomDocumentOpenContext,
-  ): Promise<SpreadsheetDocument> {
-    if (!openContext.backupId) await this.confirmLargeFile(uri);
-    const doc = await SpreadsheetDocument.create(uri, openContext.backupId);
-    const sub = doc.onDidChange((e) => this._onDidChangeCustomDocument.fire(e));
-    doc.onDidDispose(() => sub.dispose());
+  async openCustomDocument(uri: vscode.Uri): Promise<SpreadsheetDocument> {
+    await this.confirmLargeFile(uri);
+    const doc = await SpreadsheetDocument.create(uri);
+    const key = uri.toString();
+    this.docs.set(key, doc);
+    doc.onDidDispose(() => {
+      if (this.docs.get(key) === doc) this.docs.delete(key);
+      if (this.activeDoc === doc) {
+        this.activeDoc = undefined;
+        void vscode.commands.executeCommand('setContext', 'excelReader.dirty', false);
+      }
+    });
     return doc;
   }
 
@@ -90,18 +93,56 @@ export class SpreadsheetEditorProvider implements vscode.CustomEditorProvider<Sp
         kind: document.kind,
         sheets: document.model.sheets(),
         readOnly,
+        dirty: document.isDirty,
         warnings: document.model.warnings,
         ...displaySettings(),
       });
 
+    const syncActive = () => {
+      if (panel.active) {
+        this.activeDoc = document;
+        void vscode.commands.executeCommand('setContext', 'excelReader.dirty', document.isDirty);
+      }
+    };
+    syncActive();
+
     const disposables: vscode.Disposable[] = [
-      document.onDidChangeModel((change) => post({ type: 'refresh', sheets: document.model.sheets(), ...change })),
+      panel.onDidChangeViewState(syncActive),
+      document.onDidChangeModel((change) => {
+        post({ type: 'refresh', sheets: document.model.sheets(), dirty: document.isDirty, ...change });
+        if (this.activeDoc === document) {
+          void vscode.commands.executeCommand('setContext', 'excelReader.dirty', document.isDirty);
+        }
+      }),
       webview.onDidReceiveMessage((msg: ToHost) => this.onMessage(document, msg, post, sendInit)),
       vscode.workspace.onDidChangeConfiguration((e) => {
         if (e.affectsConfiguration('excelReader')) post({ type: 'settings', ...displaySettings() });
       }),
     ];
-    panel.onDidDispose(() => disposables.forEach((d) => d.dispose()));
+    panel.onDidDispose(() => {
+      disposables.forEach((d) => d.dispose());
+      if (this.activeDoc === document) {
+        this.activeDoc = undefined;
+        void vscode.commands.executeCommand('setContext', 'excelReader.dirty', false);
+      }
+    });
+  }
+
+  async saveDocument(uri?: vscode.Uri): Promise<void> {
+    const doc = (uri ? this.docs.get(uri.toString()) : undefined) ?? this.activeDoc;
+    if (!doc) return;
+    if (vscode.workspace.fs.isWritableFileSystem(doc.uri.scheme) === false) {
+      vscode.window.showWarningMessage('This file is read-only and cannot be saved.');
+      return;
+    }
+    try {
+      await doc.save();
+      const name = doc.uri.path.split('/').pop() ?? 'spreadsheet';
+      vscode.window.setStatusBarMessage(`Saved ${name}`, 2500);
+    } catch (err) {
+      const message = err instanceof Error ? err.message : String(err);
+      vscode.window.showErrorMessage(`Excel Reader: failed to save — ${message}`);
+    }
   }
 
   private async onMessage(
@@ -119,6 +160,15 @@ export class SpreadsheetEditorProvider implements vscode.CustomEditorProvider<Sp
           await vscode.workspace
             .getConfiguration('excelReader')
             .update('paperMode', msg.on, vscode.ConfigurationTarget.Global);
+          break;
+        case 'save':
+          await this.saveDocument(doc.uri);
+          break;
+        case 'undo':
+          doc.undo();
+          break;
+        case 'redo':
+          doc.redo();
           break;
         case 'getRows': {
           const to = Math.min(msg.to, msg.from + MAX_ROWS_PER_REQUEST);
@@ -189,19 +239,6 @@ export class SpreadsheetEditorProvider implements vscode.CustomEditorProvider<Sp
       );
     }
     return true;
-  }
-
-  saveCustomDocument(doc: SpreadsheetDocument, cancellation: vscode.CancellationToken) {
-    return doc.save(cancellation);
-  }
-  saveCustomDocumentAs(doc: SpreadsheetDocument, destination: vscode.Uri, cancellation: vscode.CancellationToken) {
-    return doc.saveAs(destination, cancellation);
-  }
-  revertCustomDocument(doc: SpreadsheetDocument) {
-    return doc.revert();
-  }
-  backupCustomDocument(doc: SpreadsheetDocument, context: vscode.CustomDocumentBackupContext, cancellation: vscode.CancellationToken) {
-    return doc.backup(context.destination, cancellation);
   }
 
   private html(webview: vscode.Webview): string {

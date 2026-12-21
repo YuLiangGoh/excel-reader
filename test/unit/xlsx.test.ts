@@ -210,6 +210,47 @@ describe('conditional formatting', () => {
     // Bars on empty cells still render, with dark text
     expect(rows[7].cells[I + 2]).toMatchObject({ v: '', s: { bg: '#4472C4', color: '#000000' } });
   });
+
+  it('evaluates containsText rules via their formula when ExcelJS omits the text attribute', async () => {
+    const wb = new ExcelJS.Workbook();
+    const ws = wb.addWorksheet('S');
+    ws.getCell('C4').value = 'Completed - 7';
+    ws.getCell('C5').value = 'WIP - 12';
+    ws.getCell('C6').value = 'Not Started - 16';
+    ws.getCell('C7').value = 'Other';
+    ws.addConditionalFormatting({
+      ref: 'C4:C10',
+      rules: [
+        {
+          type: 'containsText',
+          operator: 'containsText',
+          priority: 1,
+          text: 'Completed',
+          style: { fill: { type: 'pattern', pattern: 'solid', bgColor: { argb: 'FFC6EFCE' } }, font: { color: { argb: 'FF006100' } } },
+        },
+        {
+          type: 'containsText',
+          operator: 'containsText',
+          priority: 2,
+          text: 'WIP',
+          style: { fill: { type: 'pattern', pattern: 'solid', bgColor: { argb: 'FFFFEB9C' } }, font: { color: { argb: 'FF9C5700' } } },
+        },
+        {
+          type: 'containsText',
+          operator: 'containsText',
+          priority: 3,
+          text: 'Not Started',
+          style: { fill: { type: 'pattern', pattern: 'solid', bgColor: { argb: 'FFFFC7CE' } }, font: { color: { argb: 'FF9C0006' } } },
+        },
+      ],
+    });
+    const m = await XlsxModel.load(new Uint8Array(await wb.xlsx.writeBuffer()), false);
+    const rows = m.getRows(0, 3, 7);
+    expect(rows[0].cells[2]?.s).toMatchObject({ bg: '#C6EFCE', color: '#006100' });
+    expect(rows[1].cells[2]?.s).toMatchObject({ bg: '#FFEB9C', color: '#9C5700' });
+    expect(rows[2].cells[2]?.s).toMatchObject({ bg: '#FFC7CE', color: '#9C0006' });
+    expect(rows[3].cells[2]?.s?.bg).toBeUndefined();
+  });
 });
 
 describe('xlsm macros', () => {

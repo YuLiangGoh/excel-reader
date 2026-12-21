@@ -53,7 +53,7 @@ These change only what you see; the file is never modified.
 | Resize a row | Drag the bottom edge of its number; double-click the edge to reset it. Select several whole rows or columns first to resize them all at once |
 | Add, rename or delete sheets | `+` button; double-click a tab to rename; right-click a tab for more options |
 | Undo / redo | Ctrl/Cmd+Z, Ctrl/Cmd+Shift+Z |
-| Save | Ctrl/Cmd+S (Save As and Revert also work) |
+| Save | **Save** button in the editor tab bar or toolbar, or Ctrl/Cmd+S (auto-save is disabled) |
 
 ## Limitations
 - **No full formula engine.** Cell values show the results Excel last calculated. A small evaluator runs only the conditional-formatting rules, and supports common functions such as `TODAY`, `AND`/`OR`/`IF`, date functions, `SUM`/`MIN`/`MAX` and text search. Edited formulas are calculated when the file is next opened in Excel; the file is saved with "recalculate on open" set.

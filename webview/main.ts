@@ -29,6 +29,7 @@ let sheets: SheetInfo[] = [];
 let current = 0;
 let kind: FileKind = 'xlsx';
 let readOnly = false;
+let dirty = false;
 let initialized = false;
 
 // ---------------------------------------------------------------------------
@@ -631,7 +632,25 @@ paperBtn.addEventListener('click', () => {
   post({ type: 'setPaper', on: paper });
   grid.focus();
 });
-viewGroup.append(freezeBtn, paperBtn);
+
+const saveBtn = h('button', 'tool text-tool save-btn');
+saveBtn.innerHTML = `<svg viewBox="0 0 16 16" aria-hidden="true"><path fill="currentColor" d="M13.35 1H2a1 1 0 0 0-1 1v12a1 1 0 0 0 1 1h12a1 1 0 0 0 1-1V3.65L13.35 1zM14 14H2V2h2v4h7V2h1.94L14 3.06V14zM5 2h5v3H5V2zm-1 7h8v4H4V9zm1 1v2h6v-2H5z"/></svg><span>Save</span>`;
+saveBtn.addEventListener('click', () => triggerSave());
+viewGroup.append(freezeBtn, paperBtn, saveBtn);
+
+function triggerSave() {
+  if (readOnly) return;
+  const wasEditing = grid.isEditing;
+  if (wasEditing) grid.commit();
+  if (dirty || wasEditing) post({ type: 'save' });
+  grid.focus();
+}
+
+function updateSaveButton() {
+  saveBtn.disabled = readOnly || !dirty;
+  saveBtn.classList.toggle('dirty', dirty && !readOnly);
+  saveBtn.title = readOnly ? 'Read-only' : dirty ? 'Save changes (Ctrl/Cmd+S)' : 'No unsaved changes';
+}
 
 function setPaper(on: boolean) {
   paper = on;
@@ -857,7 +876,18 @@ findClose.addEventListener('click', closeFind);
 
 window.addEventListener('keydown', (e) => {
   const mod = e.ctrlKey || e.metaKey;
-  if (mod && e.key.toLowerCase() === 'f') {
+  const key = e.key.toLowerCase();
+  const inInput = e.target instanceof HTMLInputElement || e.target instanceof HTMLTextAreaElement;
+  if (mod && key === 's') {
+    e.preventDefault();
+    triggerSave();
+  } else if (mod && key === 'z' && !inInput && !grid.isEditing) {
+    e.preventDefault();
+    post({ type: e.shiftKey ? 'redo' : 'undo' });
+  } else if (mod && key === 'y' && !inInput && !grid.isEditing) {
+    e.preventDefault();
+    post({ type: 'redo' });
+  } else if (mod && key === 'f') {
     e.preventDefault();
     openFind();
   } else if (e.key === 'Escape') {
@@ -902,6 +932,7 @@ window.addEventListener('message', (event: MessageEvent<ToWebview>) => {
       sheets = msg.sheets;
       kind = msg.kind;
       readOnly = msg.readOnly;
+      dirty = !!msg.dirty;
       document.body.classList.toggle('no-gridlines', !msg.gridlines);
       setPaper(msg.paper);
       grid.setScale(msg.scale ?? 1);
@@ -909,6 +940,7 @@ window.addEventListener('message', (event: MessageEvent<ToWebview>) => {
       if (readOnly) warnings.unshift('This file is read-only.');
       showBanner(warnings);
       updateFormatButtons();
+      updateSaveButton();
       const saved = initialized ? current : vscode.getState()?.sheet ?? 0;
       initialized = true;
       showSheet(Math.min(saved, sheets.length - 1));
@@ -927,6 +959,10 @@ window.addEventListener('message', (event: MessageEvent<ToWebview>) => {
     case 'refresh': {
       const prevName = sheets[current]?.name;
       sheets = msg.sheets;
+      if (msg.dirty !== undefined) {
+        dirty = msg.dirty;
+        updateSaveButton();
+      }
       const target = msg.focus?.sheet ?? current;
       const same = target === current && sheets[current]?.name === prevName;
       // Renames keep the grid position; other sheet switches start fresh.

@@ -24,23 +24,17 @@ async function loadModel(data: Uint8Array, uri: vscode.Uri): Promise<SheetModel>
 }
 
 export class SpreadsheetDocument implements vscode.CustomDocument {
-  static async create(uri: vscode.Uri, backupId: string | undefined): Promise<SpreadsheetDocument> {
-    const source = backupId ? vscode.Uri.parse(backupId) : uri;
-    const data = await vscode.workspace.fs.readFile(source);
-    const doc = new SpreadsheetDocument(uri, await loadModel(data, uri));
-    // A restored backup has unsaved changes relative to the file on disk.
-    if (backupId) doc.pendingEdits = 1;
-    return doc;
+  static async create(uri: vscode.Uri): Promise<SpreadsheetDocument> {
+    const data = await vscode.workspace.fs.readFile(uri);
+    return new SpreadsheetDocument(uri, await loadModel(data, uri));
   }
 
   readonly kind: FileKind;
-  /** Net number of edits since the last save/revert (undo decrements). */
-  private pendingEdits = 0;
+  private undoStack: { undoable: Undoable; focus?: ModelChange['focus'] }[] = [];
+  private redoStack: { undoable: Undoable; focus?: ModelChange['focus'] }[] = [];
+  /** Index in undoStack matching the last saved/loaded disk state (-1 if diverged). */
+  private savedIndex = 0;
   private ignoreWatcherUntil = 0;
-
-  private readonly _onDidChange = new vscode.EventEmitter<vscode.CustomDocumentEditEvent<SpreadsheetDocument>>();
-  /** Fired to VS Code so it can track dirty state and undo/redo. */
-  readonly onDidChange = this._onDidChange.event;
 
   private readonly _onDidChangeModel = new vscode.EventEmitter<ModelChange>();
   /** Fired to webviews so they refresh. */
@@ -69,13 +63,12 @@ export class SpreadsheetDocument implements vscode.CustomDocument {
   }
 
   get isDirty(): boolean {
-    return this.pendingEdits !== 0;
+    return this.undoStack.length !== this.savedIndex;
   }
 
   dispose(): void {
     this.watcher?.dispose();
     this._onDidDispose.fire();
-    this._onDidChange.dispose();
     this._onDidChangeModel.dispose();
     this._onDidDispose.dispose();
   }
@@ -84,81 +77,77 @@ export class SpreadsheetDocument implements vscode.CustomDocument {
   applyEdit(edit: EditRequest, paste?: PasteSource): void {
     const m = this._model;
     let undoable: Undoable;
-    let label: string;
     let focus: ModelChange['focus'];
     switch (edit.op) {
       case 'setCells':
         undoable = m.setCells(edit.sheet, edit.cells, paste);
-        label = paste ? 'Paste' : edit.cells.length === 1 ? 'Edit cell' : `Edit ${edit.cells.length} cells`;
         focus = { sheet: edit.sheet, r: edit.cells[0]?.r, c: edit.cells[0]?.c };
         break;
       case 'insertRows':
         undoable = m.insertRows(edit.sheet, edit.at, edit.count);
-        label = 'Insert rows';
         focus = { sheet: edit.sheet, r: edit.at };
         break;
       case 'deleteRows':
         undoable = m.deleteRows(edit.sheet, edit.at, edit.count);
-        label = 'Delete rows';
         focus = { sheet: edit.sheet, r: edit.at };
         break;
       case 'insertCols':
         undoable = m.insertCols(edit.sheet, edit.at, edit.count);
-        label = 'Insert columns';
         focus = { sheet: edit.sheet, c: edit.at };
         break;
       case 'deleteCols':
         undoable = m.deleteCols(edit.sheet, edit.at, edit.count);
-        label = 'Delete columns';
         focus = { sheet: edit.sheet, c: edit.at };
         break;
       case 'setStyle':
         undoable = m.setStyle(edit.sheet, edit.range, edit.patch, edit.whole);
-        label = edit.patch.fill !== undefined ? 'Fill colour' : 'Text colour';
         focus = { sheet: edit.sheet };
         break;
       case 'resize':
         undoable = m.resize(edit.sheet, edit.axis, edit.indices, edit.px);
-        label = edit.axis === 'col' ? 'Resize column' : 'Resize row';
         focus = { sheet: edit.sheet };
         break;
       case 'addSheet':
         undoable = m.addSheet();
-        label = 'Add sheet';
         focus = { sheet: m.sheets().length - 1 };
         break;
       case 'renameSheet':
         undoable = m.renameSheet(edit.sheet, edit.name);
-        label = 'Rename sheet';
         focus = { sheet: edit.sheet };
         break;
       case 'deleteSheet':
         undoable = m.deleteSheet(edit.sheet);
-        label = 'Delete sheet';
         focus = { sheet: Math.max(0, edit.sheet - 1) };
         break;
     }
-    this.pendingEdits++;
-    this._onDidChange.fire({
-      document: this,
-      label,
-      undo: () => {
-        undoable.undo();
-        this.pendingEdits--;
-        this._onDidChangeModel.fire({ focus });
-      },
-      redo: () => {
-        undoable.redo();
-        this.pendingEdits++;
-        this._onDidChangeModel.fire({ focus });
-      },
-    });
+    if (this.undoStack.length < this.savedIndex) this.savedIndex = -1;
+    this.undoStack.push({ undoable, focus });
+    this.redoStack = [];
     this._onDidChangeModel.fire({ focus });
+  }
+
+  undo(): boolean {
+    const entry = this.undoStack.pop();
+    if (!entry) return false;
+    entry.undoable.undo();
+    this.redoStack.push(entry);
+    this._onDidChangeModel.fire({ focus: entry.focus });
+    return true;
+  }
+
+  redo(): boolean {
+    const entry = this.redoStack.pop();
+    if (!entry) return false;
+    entry.undoable.redo();
+    this.undoStack.push(entry);
+    this._onDidChangeModel.fire({ focus: entry.focus });
+    return true;
   }
 
   async save(cancellation?: vscode.CancellationToken): Promise<void> {
     await this.saveAs(this.uri, cancellation);
-    this.pendingEdits = 0;
+    this.savedIndex = this.undoStack.length;
+    this._onDidChangeModel.fire({});
   }
 
   async saveAs(target: vscode.Uri, cancellation?: vscode.CancellationToken): Promise<void> {
@@ -171,22 +160,10 @@ export class SpreadsheetDocument implements vscode.CustomDocument {
   async revert(): Promise<void> {
     const data = await vscode.workspace.fs.readFile(this.uri);
     this._model = await loadModel(data, this.uri);
-    this.pendingEdits = 0;
+    this.undoStack = [];
+    this.redoStack = [];
+    this.savedIndex = 0;
     this._onDidChangeModel.fire({});
-  }
-
-  async backup(destination: vscode.Uri, cancellation: vscode.CancellationToken): Promise<vscode.CustomDocumentBackup> {
-    await this.saveAs(destination, cancellation);
-    return {
-      id: destination.toString(),
-      delete: async () => {
-        try {
-          await vscode.workspace.fs.delete(destination);
-        } catch {
-          /* already gone */
-        }
-      },
-    };
   }
 
   /** Reload when the file changes on disk and we have no unsaved edits. */

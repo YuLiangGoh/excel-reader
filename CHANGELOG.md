@@ -1,5 +1,13 @@
 # Changelog
 
+## 0.2.8
+
+### Changed
+- **Manual save only (no auto-save).** Spreadsheets are no longer overwritten automatically when VS Code Auto Save is enabled. Use the new **Save** button in the editor tab bar or toolbar (or `Cmd+S` / `Ctrl+S`) to save changes.
+
+### Fixed
+- Conditional formatting rules using "Text that contains" (`containsText` and related text/blank/error rules) now render their fill and text colours when loaded from Excel files.
+
 ## 0.2.7
 
 ### Fixed

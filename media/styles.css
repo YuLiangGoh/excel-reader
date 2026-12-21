@@ -349,6 +349,15 @@ body.paper { --cell-bg: #ffffff; --cell-fg: #000000; --cell-grid: #d4d4d4; }
 /* ------------------------------------------------------------- view tools */
 .text-tool { font: inherit; font-size: 12px; padding: 0 8px; white-space: nowrap; }
 .tool.pressed { color: var(--accent); background: color-mix(in srgb, var(--accent) 15%, transparent); }
+.save-btn { gap: 4px; }
+.save-btn svg { width: 14px; height: 14px; margin-bottom: 0; }
+.save-btn.dirty {
+  color: var(--vscode-button-foreground, #ffffff);
+  background: var(--vscode-button-background, var(--accent));
+}
+.save-btn.dirty:hover:not(:disabled) {
+  background: var(--vscode-button-hoverBackground, var(--accent));
+}
 .zoom { display: flex; align-items: center; gap: 1px; padding: 0 8px; border-left: 1px solid var(--border); }
 .zoom .tool { height: 22px; min-width: 22px; font-size: 14px; color: var(--muted); }
 .zoom .zoom-label { min-width: 44px; font: inherit; font-size: 12px; }

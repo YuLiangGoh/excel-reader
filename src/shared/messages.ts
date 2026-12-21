@@ -36,6 +36,9 @@ export type ToHost =
       writeText: boolean;
     }
   | { type: 'setPaper'; on: boolean }
+  | { type: 'save' }
+  | { type: 'undo' }
+  | { type: 'redo' }
   | { type: 'find'; sheet: number; query: string; r: number; c: number; backwards: boolean; reqId: number };
 
 export type ToWebview =
@@ -45,6 +48,7 @@ export type ToWebview =
       kind: FileKind;
       sheets: SheetInfo[];
       readOnly: boolean;
+      dirty?: boolean;
       warnings: string[];
       gridlines: boolean;
       paper: boolean;
@@ -53,7 +57,7 @@ export type ToWebview =
     }
   | { type: 'settings'; gridlines: boolean; paper: boolean; scale?: number }
   | { type: 'rows'; sheet: number; reqId: number; rows: PackedRows }
-  /** Model changed (edit/undo/redo/revert): drop cached rows and refetch. */
-  | { type: 'refresh'; sheets: SheetInfo[]; focus?: { sheet: number; r?: number; c?: number } }
+  /** Model changed (edit/undo/redo/revert/save): drop cached rows and refetch. */
+  | { type: 'refresh'; sheets: SheetInfo[]; dirty?: boolean; focus?: { sheet: number; r?: number; c?: number } }
   | { type: 'found'; reqId: number; match: { r: number; c: number } | null; total: number }
   | { type: 'error'; message: string };

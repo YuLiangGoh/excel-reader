@@ -13,26 +13,27 @@ import { packRows } from '../src/shared/packRows';
 
 const root = join(__dirname, '..', '..');
 const fixtures = join(root, 'test', 'fixtures');
-const docs = new Map<string, { model: SheetModel; undo: Undoable[]; redo: Undoable[] }>();
+const docs = new Map<string, { model: SheetModel; undo: Undoable[]; redo: Undoable[]; savedIndex: number }>();
 
 async function open(file: string) {
   let d = docs.get(file);
   if (!d) {
     const data = new Uint8Array(readFileSync(join(fixtures, file)));
     const model = /\.(csv|tsv)$/.test(file) ? CsvModel.load(data, file) : await XlsxModel.load(data, file.endsWith('.xlsm'));
-    docs.set(file, (d = { model, undo: [], redo: [] }));
+    docs.set(file, (d = { model, undo: [], redo: [], savedIndex: 0 }));
   }
   return d;
 }
 
-async function handle(file: string, msg: ToHost | { type: 'undo' | 'redo' }): Promise<ToWebview[]> {
+async function handle(file: string, msg: ToHost): Promise<ToWebview[]> {
   const d = await open(file);
   const m = d.model;
-  const refresh = (): ToWebview => ({ type: 'refresh', sheets: m.sheets() });
+  const dirty = () => d.undo.length !== d.savedIndex;
+  const refresh = (): ToWebview => ({ type: 'refresh', sheets: m.sheets(), dirty: dirty() });
   try {
     switch (msg.type) {
       case 'ready':
-        return [{ type: 'init', fileName: file, kind: file.endsWith('.xlsm') ? 'xlsm' : /\.(csv|tsv)$/.test(file) ? 'csv' : 'xlsx', sheets: m.sheets(), readOnly: false, warnings: m.warnings, gridlines: true, paper: true, scale: Number(process.env.SCALE ?? 1) }];
+        return [{ type: 'init', fileName: file, kind: file.endsWith('.xlsm') ? 'xlsm' : /\.(csv|tsv)$/.test(file) ? 'csv' : 'xlsx', sheets: m.sheets(), readOnly: false, dirty: dirty(), warnings: m.warnings, gridlines: true, paper: true, scale: Number(process.env.SCALE ?? 1) }];
       case 'getRows':
         return [{ type: 'rows', sheet: msg.sheet, reqId: msg.reqId, rows: packRows(m.getRows(msg.sheet, msg.from, Math.min(msg.to, msg.from + 2000))) }];
       case 'find': {
@@ -52,6 +53,10 @@ async function handle(file: string, msg: ToHost | { type: 'undo' | 'redo' }): Pr
       }
       case 'setPaper':
         return [{ type: 'settings', gridlines: true, paper: msg.on }];
+      case 'save':
+        await m.serialize();
+        d.savedIndex = d.undo.length;
+        return [refresh()];
       case 'undo': { const u = d.undo.pop(); if (u) { u.undo(); d.redo.push(u); } return [refresh()]; }
       case 'redo': { const u = d.redo.pop(); if (u) { u.redo(); d.undo.push(u); } return [refresh()]; }
       case 'edit': {
@@ -74,8 +79,9 @@ async function handle(file: string, msg: ToHost | { type: 'undo' | 'redo' }): Pr
           case 'renameSheet': u = m.renameSheet(e.sheet, e.name); break;
           case 'deleteSheet': u = m.deleteSheet(e.sheet); focus = { sheet: Math.max(0, e.sheet - 1) }; break;
         }
+        if (d.undo.length < d.savedIndex) d.savedIndex = -1;
         d.undo.push(u); d.redo = [];
-        return [{ type: 'refresh', sheets: m.sheets(), focus }];
+        return [{ type: 'refresh', sheets: m.sheets(), dirty: dirty(), focus }];
       }
     }
   } catch (err) {
@@ -104,8 +110,6 @@ const FILE=${JSON.stringify(file)};
 window.acquireVsCodeApi=()=>({setState(){},getState(){},postMessage:(m)=>send(m)});
 async function send(m){const r=await fetch('/msg?file='+encodeURIComponent(FILE),{method:'POST',body:JSON.stringify(m)});
 for(const out of await r.json()) window.postMessage(out,'*');}
-// VS Code routes Cmd/Ctrl+Z to the custom editor; emulate that here.
-window.addEventListener('keydown',e=>{if((e.metaKey||e.ctrlKey)&&e.key.toLowerCase()==='z'&&!(e.target instanceof HTMLInputElement||e.target instanceof HTMLTextAreaElement)){e.preventDefault();send({type:e.shiftKey?'redo':'undo'});}});
 </script><script src="/dist/webview.js"></script></body></html>`;
 
 createServer(async (req, res) => {

@@ -2,7 +2,7 @@
   "name": "excel-reader",
   "displayName": "Excel Reader",
   "description": "View and edit Excel (.xlsx, .xlsm) and CSV/TSV files in a clean, theme-aware spreadsheet grid. Keeps formatting and macros when saving.",
-  "version": "0.2.7",
+  "version": "0.2.8",
   "publisher": "ZacharyBenjaminGohYuLiang",
   "license": "MIT",
   "icon": "media/icon.png",
@@ -78,6 +78,20 @@
         "command": "excelReader.openAsText",
         "title": "Open as Text",
         "category": "Excel Reader"
+      },
+      {
+        "command": "excelReader.save",
+        "title": "Save Spreadsheet",
+        "category": "Excel Reader",
+        "icon": "$(save)"
+      }
+    ],
+    "keybindings": [
+      {
+        "command": "excelReader.save",
+        "key": "ctrl+s",
+        "mac": "cmd+s",
+        "when": "activeCustomEditorId == excelReader.spreadsheet || activeCustomEditorId == excelReader.csv"
       }
     ],
     "menus": {
@@ -89,6 +103,11 @@
         }
       ],
       "editor/title": [
+        {
+          "command": "excelReader.save",
+          "when": "activeCustomEditorId == excelReader.spreadsheet || activeCustomEditorId == excelReader.csv",
+          "group": "navigation@1"
+        },
         {
           "command": "excelReader.openAsSpreadsheet",
           "when": "resourceExtname =~ /^\\.(csv|tsv)$/i && activeEditor == workbench.editors.files.textFileEditor",

@@ -99,6 +99,18 @@ function cmpScalars(x: Scalar, y: Scalar): number {
 const truthy = (v: Scalar) =>
   !(v instanceof FormulaError) && (v === true || (typeof v === 'number' && v !== 0) || (typeof v === 'string' && v.toUpperCase() === 'TRUE'));
 
+const FORMULA_RULE_TYPES = new Set([
+  'expression',
+  'containsText',
+  'notContainsText',
+  'beginsWith',
+  'endsWith',
+  'containsBlanks',
+  'notContainsBlanks',
+  'containsErrors',
+  'notContainsErrors',
+]);
+
 export class ConditionalFormats {
   private readonly rules: Compiled[] = [];
   /** Rule types/functions we skipped, for diagnostics. */
@@ -142,7 +154,22 @@ export class ConditionalFormats {
         return new FormulaError('#N/A');
       }
     };
-    if (rule.type === 'expression') {
+    if (
+      (rule.type === 'containsText' || rule.type === 'notContainsText' || rule.type === 'beginsWith' || rule.type === 'endsWith') &&
+      rule.text
+    ) {
+      const needle = rule.text.toLowerCase();
+      const mode = rule.operator ?? rule.type;
+      return (get, r, c) => {
+        const v = get(r, c);
+        const s = v === null || v instanceof FormulaError ? '' : String(v).toLowerCase();
+        if (mode === 'notContains' || mode === 'notContainsText') return !s.includes(needle);
+        if (mode === 'beginsWith') return s.startsWith(needle);
+        if (mode === 'endsWith') return s.endsWith(needle);
+        return s.includes(needle);
+      };
+    }
+    if (FORMULA_RULE_TYPES.has(rule.type)) {
       const node = compile(rule.formulae?.[0]);
       if (!node) return null;
       return (get, _r, _c, dr, dc, today, now) => truthy(run(node, get, dr, dc, today, now));
@@ -161,18 +188,6 @@ export class ConditionalFormats {
         const y = b ? run(b, get, dr, dc, today, now) : null;
         if (v instanceof FormulaError || x instanceof FormulaError || y instanceof FormulaError) return false;
         return op(v, x, y, cmpScalars);
-      };
-    }
-    if (rule.type === 'containsText' && rule.text) {
-      const needle = rule.text.toLowerCase();
-      const mode = rule.operator ?? 'containsText';
-      return (get, r, c) => {
-        const v = get(r, c);
-        const s = v === null || v instanceof FormulaError ? '' : String(v).toLowerCase();
-        if (mode === 'notContains') return !s.includes(needle);
-        if (mode === 'beginsWith') return s.startsWith(needle);
-        if (mode === 'endsWith') return s.endsWith(needle);
-        return s.includes(needle);
       };
     }
     this.skipped.add(rule.type);
